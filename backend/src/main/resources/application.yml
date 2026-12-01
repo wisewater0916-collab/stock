@@ -9,6 +9,11 @@ spring:
       maximum-pool-size: 5
   flyway:
     enabled: true
+  jpa:
+    # 스키마는 Flyway가 소유한다. JPA는 엔티티가 스키마와 맞는지만 확인한다 (ADR 0001 #26)
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
   servlet:
     multipart:
       max-file-size: 200MB

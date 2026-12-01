@@ -58,4 +58,18 @@ class ArchitectureTest {
         noClasses().should().dependOnClassesThat().resideInAnyPackage("org.springframework.jdbc.core..")
                 .check(CLASSES);
     }
+
+    /**
+     * ADR 0001 #26: JPA는 단순 CRUD 영역에만 쓴다. 시점 데이터·백테스트·주문 집행 테이블은 MyBatis만 쓴다
+     * (같은 행을 두 방식이 함께 쓰면 영속성 컨텍스트가 잠금 뒤 옛 값을 보여 줄 수 있다).
+     */
+    @Test
+    void coreTradingTablesStayOnMyBatis() {
+        noClasses().that().resideInAnyPackage("com.trading.marketdata..", "com.trading.backtest..",
+                        "com.trading.execution..", "com.trading.executiongateway..", "com.trading.strategy..",
+                        "com.trading.risk..", "com.trading.analysis..")
+                .should().dependOnClassesThat().resideInAnyPackage("jakarta.persistence..", "org.springframework.data.jpa..",
+                        "org.hibernate..")
+                .check(CLASSES);
+    }
 }
