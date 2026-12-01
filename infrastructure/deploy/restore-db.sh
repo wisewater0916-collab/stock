@@ -23,6 +23,7 @@ docker compose exec -T db pg_restore -U trading -d trading --no-owner --exit-on-
 if [[ -n "$SHA" ]]; then
   docker tag "stock-backend:$SHA" stock-backend:current
   sed -i "s/^GIT_COMMIT=.*/GIT_COMMIT=$SHA/" .env
+  echo "$SHA" > .deployed-commit
 fi
 docker compose up -d --no-build backend
 echo "복원 완료. 상태: curl -s localhost:8080/actuator/health"
