@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- MarketDataMapper 인터페이스의 메서드 이름 = 아래 statement id -->
+<mapper namespace="com.trading.marketdata.persistence.MarketDataMapper">
+
+    <resultMap id="dailyBarMap" type="com.trading.marketdata.DailyBar">
+        <constructor>
+            <arg column="symbol" javaType="string"/>
+            <arg column="trade_date" javaType="java.time.LocalDate"/>
+            <arg column="open_price" javaType="java.math.BigDecimal"/>
+            <arg column="high_price" javaType="java.math.BigDecimal"/>
+            <arg column="low_price" javaType="java.math.BigDecimal"/>
+            <arg column="close_price" javaType="java.math.BigDecimal"/>
+            <arg column="volume" javaType="_long"/>
+            <arg column="available_at" javaType="java.time.Instant"/>
+            <arg column="revision" javaType="_int"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="corporateActionMap" type="com.trading.marketdata.CorporateAction">
+        <constructor>
+            <arg column="symbol" javaType="string"/>
+            <arg column="ex_date" javaType="java.time.LocalDate"/>
+            <arg column="action_type" javaType="com.trading.marketdata.CorporateAction$Type"/>
+            <arg column="action_value" javaType="java.math.BigDecimal"/>
+            <arg column="available_at" javaType="java.time.Instant"/>
+            <arg column="revision" javaType="_int"/>
+        </constructor>
+    </resultMap>
+
+    <resultMap id="universeMembershipMap" type="com.trading.marketdata.UniverseMembership">
+        <constructor>
+            <arg column="universe" javaType="string"/>
+            <arg column="symbol" javaType="string"/>
+            <arg column="added_on" javaType="java.time.LocalDate"/>
+            <arg column="removed_on" javaType="java.time.LocalDate"/>
+            <arg column="available_at" javaType="java.time.Instant"/>
+        </constructor>
+    </resultMap>
+
+    <select id="findPayloadByHash" resultType="java.lang.Long">
+        SELECT payload_id FROM tb_raw_payload WHERE provider = #{provider} AND content_hash = #{hash}
+    </select>
+
+    <insert id="insertPayload" useGeneratedKeys="true" keyProperty="payloadId" keyColumn="payload_id">
+        INSERT INTO tb_raw_payload (provider, request_ref, content_type, content_hash, byte_size, body)
+        VALUES (#{provider}, #{requestRef}, #{contentType}, #{contentHash}, #{byteSize}, #{body})
+    </insert>
+
+    <select id="maxBarRevision" resultType="int">
+        SELECT COALESCE(MAX(revision), 0) FROM tb_daily_bar_revision
+         WHERE provider = #{provider} AND symbol = #{symbol} AND trade_date = #{tradeDate}
+    </select>
+
+    <select id="latestBarRevision" resultMap="dailyBarMap">
+        SELECT symbol, trade_date, open_price, high_price, low_price, close_price, volume, available_at, revision
+          FROM tb_daily_bar_revision
+         WHERE provider = #{provider} AND symbol = #{symbol} AND trade_date = #{tradeDate}
+         ORDER BY revision DESC LIMIT 1
+    </select>
+
+    <insert id="insertBarRevision">
+        INSERT INTO tb_daily_bar_revision (provider, symbol, trade_date, revision, open_price, high_price, low_price,
+               close_price, volume, source_published_at, available_at, availability_basis, payload_id)
+        VALUES (#{provider}, #{bar.symbol}, #{bar.tradeDate}, #{bar.revision}, #{bar.open}, #{bar.high}, #{bar.low},
+               #{bar.close}, #{bar.volume}, #{publishedAt}, #{bar.availableAt}, #{basis}, #{payloadId})
+    </insert>
+
+    <select id="barRevisions" resultMap="dailyBarMap">
+        SELECT symbol, trade_date, open_price, high_price, low_price, close_price, volume, available_at, revision
+          FROM tb_daily_bar_revision
+         WHERE provider = #{provider} AND trade_date BETWEEN #{from} AND #{to} AND available_at &lt;= #{cutoff}
+           AND symbol IN <foreach item="s" collection="symbols" open="(" separator="," close=")">#{s}</foreach>
+         ORDER BY symbol, trade_date, revision
+    </select>
+
+    <select id="knownBarsDescending" resultMap="dailyBarMap">
+        SELECT * FROM (
+          SELECT DISTINCT ON (trade_date)
+                 symbol, trade_date, open_price, high_price, low_price, close_price, volume, available_at, revision
+            FROM tb_daily_bar_revision
+           WHERE provider = #{provider} AND symbol = #{symbol} AND available_at &lt;= #{asOf}
+           ORDER BY trade_date DESC, revision DESC
+        ) known ORDER BY trade_date DESC LIMIT #{lookback}
+    </select>
+
+    <insert id="insertCorporateAction">
+        INSERT INTO tb_corporate_action_revision (provider, symbol, ex_date, action_type, revision, action_value,
+               available_at, payload_id)
+        VALUES (#{provider}, #{a.symbol}, #{a.exDate}, #{a.type}, #{a.revision}, #{a.value}, #{a.availableAt}, #{payloadId})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="maxCorporateActionRevision" resultType="int">
+        SELECT COALESCE(MAX(revision), 0) FROM tb_corporate_action_revision
+         WHERE provider = #{provider} AND symbol = #{symbol} AND ex_date = #{exDate} AND action_type = #{type}
+    </select>
+
+    <select id="corporateActions" resultMap="corporateActionMap">
+        SELECT symbol, ex_date, action_type, action_value, available_at, revision
+          FROM tb_corporate_action_revision
+         WHERE provider = #{provider} AND available_at &lt;= #{cutoff}
+           AND symbol IN <foreach item="s" collection="symbols" open="(" separator="," close=")">#{s}</foreach>
+         ORDER BY symbol, ex_date, action_type, revision
+    </select>
+
+    <insert id="insertMembership">
+        INSERT INTO tb_universe_membership (universe, symbol, added_on, removed_on, available_at, payload_id)
+        VALUES (#{m.universe}, #{m.symbol}, #{m.addedOn}, #{m.removedOn}, #{m.availableAt}, #{payloadId})
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <select id="memberships" resultMap="universeMembershipMap">
+        SELECT universe, symbol, added_on, removed_on, available_at FROM tb_universe_membership
+         WHERE universe = #{universe} AND available_at &lt;= #{cutoff}
+           AND added_on &lt;= #{to} AND (removed_on IS NULL OR removed_on &gt; #{from})
+         ORDER BY symbol, added_on
+    </select>
+
+    <insert id="insertManifest">
+        INSERT INTO tb_dataset_manifest (manifest_id, provider, universe, from_date, to_date, knowledge_cutoff,
+               calendar_version, fx_source, content_hash, bar_revision_count, quality_exceptions)
+        VALUES (#{manifestId}, #{provider}, #{universe}, #{fromDate}, #{toDate}, #{knowledgeCutoff},
+               #{calendarVersion}, #{fxSource}, #{contentHash}, #{barRevisionCount}, #{qualityExceptions}::jsonb)
+    </insert>
+
+    <insert id="insertManifestItem">
+        INSERT INTO tb_dataset_manifest_item (manifest_id, symbol) VALUES (#{manifestId}, #{symbol})
+    </insert>
+
+    <select id="findManifest" resultType="com.trading.marketdata.persistence.ManifestRow">
+        SELECT manifest_id, provider, universe, from_date, to_date, knowledge_cutoff, calendar_version, fx_source,
+               content_hash, bar_revision_count, quality_exceptions::text AS quality_exceptions
+          FROM tb_dataset_manifest WHERE manifest_id = #{id}
+    </select>
+
+    <select id="listManifests" resultType="com.trading.marketdata.persistence.ManifestRow">
+        SELECT manifest_id, provider, universe, from_date, to_date, knowledge_cutoff, calendar_version, fx_source, content_hash, bar_revision_count, quality_exceptions::text AS quality_exceptions FROM tb_dataset_manifest ORDER BY created_at DESC LIMIT 100
+    </select>
+
+    <select id="manifestSymbols" resultType="string">
+        SELECT symbol FROM tb_dataset_manifest_item WHERE manifest_id = #{id} ORDER BY symbol
+    </select>
+
+    <insert id="audit">
+        INSERT INTO tb_audit_event (actor, action, target, detail) VALUES (#{actor}, #{action}, #{target}, #{detail}::jsonb)
+    </insert>
+</mapper>

@@ -9,7 +9,7 @@
 ## 현재 구현 범위
 
 설계서 18장 기준 Phase 1(기반 + 시점 데이터)과 Phase 2(백테스트 + 전략)의 핵심을 먼저 만들었다.
-PAPER 집행(Intent/Outbox/Gateway/Inbox·대사)은 다음 PR에서 이어간다.
+그 위에 PAPER 집행 경로(Phase 3 핵심)와 17A 첫 필수 장애 시험을 올렸다. 일일 스케줄러·승인 화면·보호 주문 갱신은 다음 단계다.
 
 | 영역 | 내용 | 설계서 |
 |---|---|---|
@@ -21,6 +21,7 @@ PAPER 집행(Intent/Outbox/Gateway/Inbox·대사)은 다음 PR에서 이어간�
 | 리스크 | 9.1 사이징, 9.2 한도(STR001 sleeve 1.5%/3종목), 9.3 사전 검증, 손실 한도·낙폭 단계 | 9장, 8A.3 |
 | 백테스트 | 장전 DAY 지정가 체결 모델(BASE/CONSERVATIVE), 같은 봉 손절 보수 처리, E1/E2 청산 계층, T+1 결제, SPY 벤치마크, 11.3 지표, 결정론 이벤트 해시 | 8A.1, 9.6A, 11장 |
 | 저장 | Flyway 스키마, revision·원본·감사 테이블 추가 전용 트리거, CSV 적재, manifest 생성·재현 검증, 백테스트 결과 저장 | 13장 |
+| PAPER 집행 | 계좌 권한 상태(APP/HANDOVER/MANUAL/RETURNING), 계획 revision·canonical 해시·승인, 리스크 재검증 + 예약 + Order Intent + Outbox 단일 트랜잭션, 단일 Execution Gateway(계좌 lease, 전송 전 DISPATCHING 커밋, 불명확하면 UNRESOLVED·재전송 금지), PaperBroker(장애 주입), Broker Inbox 중복 제거, 현금 원장·포지션, 대사 | 2A, 10, 10B |
 | 운영 | Docker Compose(2 vCPU/4GB 메모리 상한), WAL 아카이브, base backup 스크립트, GitHub Actions CI | 4장, 16장 |
 
 ## 구조
@@ -29,13 +30,17 @@ PAPER 집행(Intent/Outbox/Gateway/Inbox·대사)은 다음 PR에서 이어간�
 backend/src/main/java/com/trading/
 ├── common/       Clock, Money, Hashing, MyBatis 타입 핸들러
 ├── marketdata/   DailyBar, CorporateAction, NyseCalendar, PitDataset(MarketView), BarValidator
-│   └── persistence/  CSV 적재, manifest 서비스, MyBatis 매퍼
+│   └── persistence/  CSV 적재, manifest 서비스, 매퍼 인터페이스
 ├── analysis/     Indicators
 ├── strategy/     TradingStrategy, EntryFilter, str001/
 ├── risk/         RiskPolicy, RiskEngine, LossGuard, CostModel
 ├── backtest/     BacktestEngine, PerformanceCalculator
-│   └── persistence/  BacktestService, 매퍼
+│   └── persistence/  BacktestService, 매퍼 인터페이스
+├── execution/    계좌·계획·승인·Inbox·대사 (persistence/ExecutionMapper)
+├── executiongateway/  단일 Execution Gateway, PaperBroker
 └── api/          REST (데이터 적재, manifest, 백테스트)
+
+backend/src/main/resources/mapper/   MyBatis SQL (XML). namespace = 매퍼 인터페이스, statement id = 메서드 이름
 ```
 
 ArchUnit 시험으로 경계를 강제한다: `strategy`/`risk`/`analysis`는 Spring·DB·웹에 의존하지 않고,

@@ -8,7 +8,7 @@
 | # | 항목 | 결정 | 이유 / 후속 |
 |---|---|---|---|
 | 1 | Java 버전 | Java 21 (설계서는 17, 21 LTS 검토) | 서버에서 Docker로 실행하므로 런타임 제약이 없고 record·패턴 매칭을 쓴다 |
-| 2 | DB 접근 | MyBatis 애너테이션 매퍼 (설계서 "MyBatis 유지") | 시점 SQL을 그대로 드러내기 위해 |
+| 2 | DB 접근 | MyBatis XML 매퍼 (설계서 "MyBatis 유지"). SQL은 `resources/mapper/**/*.xml`, 인터페이스 메서드 이름 = statement id. 단순 CRUD는 JPA 병행(#26) | 시점 SQL을 그대로 드러내기 위해. 메서드↔XML id 1:1과 애너테이션 SQL 금지는 시험으로 강제 |
 | 3 | 데이터 제공처 | 제공처 중립 CSV 적재 | D009(제공처)는 Phase 0 확정. 어댑터는 제공처 결정 후 추가 |
 | 4 | 종목 식별 | `symbol` 문자열 | 티커 변경 이력(TB_SYMBOL_HISTORY)은 제공처 확정 후 instrument_id로 전환 |
 | 5 | 환율 | 고정 환율 설정값(기본 1,400) | `tb_fx_rate` 스키마만 준비. 일별 환율 적재는 후속. USD 성과는 영향 없음, KRW 환산만 근사 |
@@ -25,3 +25,21 @@
 | 16 | 벤치마크 | SPY 첫 세션 시가 매수, 조정 종가로 평가(배당 재투자 근사) | 동일 현금흐름 비교. 노출 맞춤 벤치마크는 후속 |
 | 17 | 낙폭 −12% HALTED | 한 번 걸리면 백테스트 끝까지 신규 진입 정지 | 설계서 "사람 검토 전 해제 금지"를 백테스트에서 보수적으로 반영 |
 | 18 | API 인증 | 미구현. 127.0.0.1 바인딩으로만 노출 | 17장 비밀번호+TOTP는 승인 화면과 함께 PAPER 단계에서 구현 |
+
+## PAPER 집행 (PR 2)
+
+| # | 항목 | 결정 | 이유 / 후속 |
+|---|---|---|---|
+| 19 | DB 접근 (집행) | MyBatis 매퍼 `ExecutionMapper` + `mapper/execution/ExecutionMapper.xml` (#2와 통일). 세션 캐시는 `local-cache-scope: statement` | 행 잠금(FOR UPDATE) 뒤 재조회가 캐시된 이전 결과를 받지 않게. `JdbcTemplate`/`JdbcClient` 사용은 ArchUnit으로 금지 |
+| 20 | PaperBroker | 프로세스 메모리 모의 브로커, client_order_id 멱등, 장애 주입(응답 유실·연결 거부·중복 전달) | 재시작 시 브로커 상태가 사라지므로 장기 PAPER 운영 전 영속화 또는 증권사 모의계좌로 교체 |
+| 21 | 전략 청산 주문 | 다음 세션 시가 MARKET 매도 (E1 근사) | 청산 계층(D025) 확정 전 임시. 보호 stop 갱신(9.8)은 후속 |
+| 22 | 계획 내용 저장 | canonical JSON을 TEXT로 저장 | JSONB는 키 순서를 바꿔 해시 재계산이 깨진다 |
+| 23 | 예약 시 수량 | 승인 수량보다 리스크 허용량이 작으면 그 항목을 실행하지 않음 (수량 축소 없음) | 10.2 "더 작은 수량도 새 revision" |
+| 24 | Gateway 단일성 | 계좌별 lease(5분). 만료 전 다른 인스턴스는 인수 불가 | 자동 failover 금지(2A.2). 수동 takeover 절차는 후속 |
+| 25 | PAPER 손실 한도 | 아직 NAV 일별 기록이 없어 낙폭·일일 손실 규칙 미적용 (백테스트에는 적용) | 다음 단계에서 TB_NAV_DAILY와 함께 적용 |
+
+## DB 접근 분담 (2026-12-01 사용자 결정: JPA 병행)
+
+| # | 항목 | 결정 | 이유 / 후속 |
+|---|---|---|---|
+| 26 | JPA·MyBatis 분담 | **MyBatis**: 시점 데이터(marketdata), 백테스트, 주문 집행(execution, executiongateway). **JPA(Spring Data)**: 사용자·인증·설정·화면용 단순 CRUD 테이블 | 테이블마다 소유 방식은 하나. 같은 행을 둘이 함께 쓰면 영속성 컨텍스트가 FOR UPDATE 뒤 옛 값을 줄 수 있어서. 스키마는 Flyway만 바꾸고 JPA는 `ddl-auto: validate`. 핵심 패키지의 JPA 의존은 ArchUnit으로 금지 |

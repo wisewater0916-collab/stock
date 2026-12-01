@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- BacktestMapper 인터페이스의 메서드 이름 = 아래 statement id -->
+<mapper namespace="com.trading.backtest.persistence.BacktestMapper">
+
+    <insert id="upsertStrategyVersion">
+        INSERT INTO tb_strategy_version (strategy_version, strategy_id, parameters, code_commit)
+        VALUES (#{version}, #{strategyId}, #{parameters}::jsonb, #{commit}) ON CONFLICT DO NOTHING
+    </insert>
+
+    <insert id="upsertRiskPolicy">
+        INSERT INTO tb_risk_policy_version (policy_version, policy) VALUES (#{version}, #{policy}::jsonb)
+        ON CONFLICT DO NOTHING
+    </insert>
+
+    <insert id="insertRun">
+        INSERT INTO tb_backtest_run (run_id, manifest_id, strategy_version, risk_policy_version, calendar_version,
+               config, label, status)
+        VALUES (#{runId}, #{manifestId}, #{strategyVersion}, #{policyVersion}, #{calendarVersion}, #{config}::jsonb,
+               #{label}, 'RUNNING')
+    </insert>
+
+    <update id="finishRun">
+        UPDATE tb_backtest_run SET status = #{status}, event_hash = #{eventHash}, error = #{error}, finished_at = now()
+         WHERE run_id = #{runId} AND status = 'RUNNING'
+    </update>
+
+    <insert id="insertMetric">
+        INSERT INTO tb_backtest_metric (run_id, name, value) VALUES (#{runId}, #{name}, #{value})
+    </insert>
+
+    <insert id="insertTrade">
+        INSERT INTO tb_backtest_trade (run_id, seq, symbol, entry_date, entry_price, quantity, exit_date, exit_price,
+               exit_reason, holding_sessions, net_pnl, costs, signal_to_exit_sessions, ambiguous_sequence)
+        VALUES (#{runId}, #{seq}, #{t.symbol}, #{t.entryDate}, #{t.entryPrice}, #{t.quantity}, #{t.exitDate},
+               #{t.exitPrice}, #{t.exitReason}, #{t.holdingSessions}, #{t.netPnl}, #{t.costs},
+               #{t.signalToExitSessions}, #{t.ambiguousSequence})
+    </insert>
+
+    <insert id="insertNav">
+        INSERT INTO tb_backtest_nav (run_id, trade_date, nav_usd, nav_krw, exposure, benchmark_usd)
+        VALUES (#{runId}, #{n.date}, #{n.navUsd}, #{n.navKrw}, #{n.exposure}, #{n.benchmarkUsd})
+    </insert>
+
+    <select id="listRuns" resultType="map">
+        SELECT run_id, manifest_id, strategy_version, risk_policy_version, label, status, event_hash,
+               started_at, finished_at, error
+          FROM tb_backtest_run ORDER BY started_at DESC LIMIT #{limit}
+    </select>
+
+    <select id="findRun" resultType="map">
+        SELECT run_id, manifest_id, strategy_version, risk_policy_version, calendar_version, config::text AS config,
+               label, status, event_hash, started_at, finished_at, error
+          FROM tb_backtest_run WHERE run_id = #{runId}
+    </select>
+
+    <select id="metrics" resultType="map">
+        SELECT name, value FROM tb_backtest_metric WHERE run_id = #{runId} ORDER BY name
+    </select>
+
+    <select id="trades" resultType="map">
+        SELECT * FROM tb_backtest_trade WHERE run_id = #{runId} ORDER BY seq
+    </select>
+
+    <select id="nav" resultType="map">
+        SELECT trade_date, nav_usd, nav_krw, exposure, benchmark_usd FROM tb_backtest_nav WHERE run_id = #{runId} ORDER BY trade_date
+    </select>
+</mapper>
