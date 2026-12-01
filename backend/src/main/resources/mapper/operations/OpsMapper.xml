@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- OpsMapper 인터페이스의 메서드 이름 = 아래 statement id -->
+<mapper namespace="com.trading.operations.persistence.OpsMapper">
+
+    <select id="findRun" resultType="com.trading.operations.persistence.OpsMapper$JobRunRow">
+        SELECT run_id, status, attempts FROM tb_job_run WHERE run_key = #{runKey}
+    </select>
+
+    <insert id="insertRun">
+        INSERT INTO tb_job_run (run_id, job_name, run_key, status) VALUES (#{runId}, #{jobName}, #{runKey}, #{status})
+        ON CONFLICT (run_key) DO NOTHING
+    </insert>
+
+    <update id="restartRun">
+        UPDATE tb_job_run SET status = 'RUNNING', attempts = attempts + CASE WHEN status = 'WAITING_DATA' THEN 0 ELSE 1 END, started_at = now(), finished_at = NULL, error = NULL
+         WHERE run_id = #{runId}
+    </update>
+
+    <update id="finishRun">
+        UPDATE tb_job_run SET status = #{status}, error = #{error}, finished_at = now() WHERE run_id = #{runId}
+    </update>
+
+    <insert id="upsertStep">
+        INSERT INTO tb_job_step (run_id, step_no, step_name, status, detail)
+        VALUES (#{runId}, #{stepNo}, #{stepName}, #{status}, #{detail}::jsonb)
+        ON CONFLICT (run_id, step_no) DO UPDATE SET step_name = EXCLUDED.step_name, status = EXCLUDED.status,
+               detail = EXCLUDED.detail, finished_at = now()
+    </insert>
+
+    <select id="recentRuns" resultType="map">
+        SELECT job_name, run_key, status, attempts, started_at, finished_at, error
+          FROM tb_job_run WHERE run_key LIKE '%:' || #{account} || ':%' ORDER BY started_at DESC LIMIT #{limit}
+    </select>
+</mapper>

@@ -216,6 +216,15 @@ public final class PaperBroker implements BrokerClient {
                 o.req.side(), execId, qty, price, commission, at));
     }
 
+    /** 해당 세션에 아직 살아 있는 주문의 종목 (세션 체결에 필요한 일봉 목록). */
+    public synchronized java.util.Set<String> openSymbols(LocalDate session) {
+        java.util.Set<String> out = new java.util.TreeSet<>();
+        for (Order o : byClientId.values()) {
+            if ("ACCEPTED".equals(o.status) && o.req.session().equals(session)) out.add(o.req.symbol());
+        }
+        return out;
+    }
+
     public synchronized Map<String, String> orderStatuses() {
         Map<String, String> m = new HashMap<>();
         byClientId.forEach((k, v) -> m.put(k, v.status));

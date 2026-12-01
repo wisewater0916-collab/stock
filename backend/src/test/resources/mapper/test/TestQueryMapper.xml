@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<!-- TestQueryMapper 인터페이스의 메서드 이름 = 아래 statement id (시험 전용) -->
+<mapper namespace="com.trading.support.TestQueryMapper">
+
+    <select id="positionQuantity" resultType="_long">
+        SELECT COALESCE(SUM(quantity), 0) FROM tb_position WHERE account_id = #{account} AND symbol = #{symbol}
+    </select>
+
+    <select id="activeReservations" resultType="_long">
+        SELECT COUNT(*) FROM tb_risk_reservation WHERE NOT released
+        <if test="account != null">AND account_id = #{account}</if>
+        <if test="intentId != null">AND intent_id = #{intentId}</if>
+    </select>
+
+    <select id="orderState" resultType="string">
+        SELECT state FROM tb_order WHERE intent_id = #{intentId}
+    </select>
+
+    <select id="executions" resultType="_long">
+        SELECT COUNT(*) FROM tb_execution WHERE account_id = #{account}
+        <if test="source != null">AND source = #{source}</if>
+    </select>
+
+    <select id="intents" resultType="_long">
+        SELECT COUNT(*) FROM tb_order_intent WHERE account_id = #{account}
+        <if test="session != null">AND target_session = #{session}</if>
+        <if test="side != null">AND side = #{side}</if>
+        <if test="role != null">AND intent_role = #{role}</if>
+        <if test="orderType != null">AND order_type = #{orderType}</if>
+        <if test="quantity != null">AND quantity = #{quantity}</if>
+        <if test="stopPrice != null">AND stop_price = #{stopPrice}</if>
+    </select>
+
+    <select id="acknowledgedOrders" resultType="_long">
+        SELECT COUNT(*) FROM tb_order_intent i JOIN tb_order o ON o.intent_id = i.intent_id
+         WHERE i.account_id = #{account} AND i.intent_role = #{role} AND i.order_type = #{orderType}
+           AND i.quantity = #{quantity} AND o.state = 'ACKNOWLEDGED'
+    </select>
+
+    <select id="jobStatus" resultType="string">
+        SELECT status FROM tb_job_run WHERE run_key = #{runKey}
+    </select>
+
+    <select id="jobAttempts" resultType="_int">
+        SELECT attempts FROM tb_job_run WHERE run_key = #{runKey}
+    </select>
+
+    <select id="navRows" resultType="_long">
+        SELECT COUNT(*) FROM tb_nav_daily WHERE account_id = #{account}
+    </select>
+
+    <select id="unmatchedReconciliations" resultType="_long">
+        SELECT COUNT(*) FROM tb_reconciliation_run WHERE account_id = #{account} AND NOT matched
+    </select>
+
+    <select id="latestPlan" resultType="map">
+        SELECT plan_id, content_hash FROM tb_order_plan_revision
+         WHERE account_id = #{account} AND target_session = #{session} ORDER BY revision DESC LIMIT 1
+    </select>
+
+    <insert id="insertAdjustment">
+        INSERT INTO tb_cash_ledger (account_id, entry_type, amount, reference)
+        VALUES (#{account}, 'ADJUSTMENT', #{amount}, #{reference})
+    </insert>
+
+    <!-- 추가 전용 트리거 시험: 아래 두 문장은 거부되어야 한다 -->
+    <update id="updateBarClose">
+        UPDATE tb_daily_bar_revision SET close_price = 1 WHERE provider = #{provider}
+    </update>
+
+    <delete id="deletePayloads">
+        DELETE FROM tb_raw_payload WHERE provider = #{provider}
+    </delete>
+</mapper>

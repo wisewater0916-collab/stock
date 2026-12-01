@@ -8,20 +8,42 @@
     </insert>
 
     <select id="lockAccount" resultType="com.trading.execution.AccountService$Account">
-        SELECT account_id, control_state, entry_halted, halt_reason, version FROM tb_account WHERE account_id = #{id} FOR UPDATE
+        SELECT account_id, control_state, entry_halted, halt_reason, version, exit_tier FROM tb_account WHERE account_id = #{id} FOR UPDATE
     </select>
 
     <select id="findAccount" resultType="com.trading.execution.AccountService$Account">
-        SELECT account_id, control_state, entry_halted, halt_reason, version FROM tb_account WHERE account_id = #{id}
+        SELECT account_id, control_state, entry_halted, halt_reason, version, exit_tier FROM tb_account WHERE account_id = #{id}
     </select>
 
     <update id="setControlState">
         UPDATE tb_account SET control_state = #{state}, version = version + 1 WHERE account_id = #{id}
     </update>
 
-    <update id="setEntryHalt">
-        UPDATE tb_account SET entry_halted = #{halted}, halt_reason = #{reason}, version = version + 1 WHERE account_id = #{id}
+    <insert id="insertHalt">
+        INSERT INTO tb_account_halt (account_id, reason, actor) VALUES (#{id}, #{reason}, #{actor})
+        ON CONFLICT (account_id, reason) DO NOTHING
+    </insert>
+
+    <delete id="deleteHalt">
+        DELETE FROM tb_account_halt WHERE account_id = #{id} AND reason = #{reason}
+    </delete>
+
+    <update id="refreshHaltSummary">
+        UPDATE tb_account a
+           SET entry_halted = EXISTS (SELECT 1 FROM tb_account_halt h WHERE h.account_id = a.account_id),
+               halt_reason = (SELECT string_agg(h.reason, ',' ORDER BY h.reason) FROM tb_account_halt h
+                               WHERE h.account_id = a.account_id),
+               version = version + 1
+         WHERE account_id = #{id}
     </update>
+
+    <update id="setExitTier">
+        UPDATE tb_account SET exit_tier = #{tier}, version = version + 1 WHERE account_id = #{id}
+    </update>
+
+    <select id="accountIds" resultType="string">
+        SELECT account_id FROM tb_account WHERE environment = 'PAPER' ORDER BY account_id
+    </select>
 
     <insert id="insertAccountStateEvent">
         INSERT INTO tb_account_state_event (account_id, from_state, to_state, entry_halted, reason, actor)
@@ -49,7 +71,7 @@
     </select>
 
     <select id="openPositions" resultType="com.trading.execution.PortfolioQuery$Position">
-        SELECT symbol, quantity, avg_cost, stop_price, opened_session FROM tb_position WHERE account_id = #{id} AND quantity &gt; 0 ORDER BY symbol
+        SELECT symbol, quantity, avg_cost, stop_price, opened_session, exit_requested_session FROM tb_position WHERE account_id = #{id} AND quantity &gt; 0 ORDER BY symbol
     </select>
 
     <select id="activeReservations" resultType="com.trading.execution.persistence.ExecutionMapper$ReservationRow">
@@ -268,7 +290,8 @@
 
     <update id="increasePosition">
         UPDATE tb_position SET quantity = #{qty}, avg_cost = #{avg}, stop_price = COALESCE(#{stop}, stop_price),
-               opened_session = CASE WHEN quantity = 0 THEN #{session} ELSE opened_session END, version = version + 1
+               opened_session = CASE WHEN quantity = 0 THEN #{session} ELSE opened_session END,
+               exit_requested_session = CASE WHEN quantity = 0 THEN NULL ELSE exit_requested_session END, version = version + 1
          WHERE account_id = #{id} AND symbol = #{symbol}
     </update>
 
@@ -280,4 +303,88 @@
         INSERT INTO tb_reconciliation_run (run_id, account_id, matched, differences, resolved_orders, unresolved_left)
         VALUES (#{runId}, #{id}, #{matched}, #{differences}::jsonb, #{resolved}, #{left})
     </insert>
+    <!-- 보호 주문 (9.7, 9.8) -->
+
+    <select id="intentExists" resultType="_boolean">
+        SELECT EXISTS (SELECT 1 FROM tb_order_intent
+                        WHERE account_id = #{id} AND source_type = #{sourceType} AND source_id = #{sourceId})
+    </select>
+
+    <!-- 이전 세션에 낸 매도 중 아직 끝나지 않은 수량. 0이 아니면 결과를 모르는 매도가 남아 있다 (REPLACE_UNRESOLVED) -->
+    <select id="priorSessionOpenSells" resultType="_long">
+        SELECT COALESCE(SUM(o.requested_qty - o.cumulative_filled), 0) FROM tb_order o
+          JOIN tb_order_intent i ON i.intent_id = o.intent_id
+         WHERE i.account_id = #{id} AND i.symbol = #{symbol} AND i.side = 'SELL' AND i.target_session &lt; #{session}
+           AND o.state IN ('DISPATCH_READY', 'DISPATCHING', 'UNRESOLVED', 'MANUAL_REVIEW', 'ACKNOWLEDGED',
+                           'PARTIALLY_FILLED', 'CANCEL_PENDING')
+    </select>
+
+    <!-- 이번 세션에 브로커가 접수를 확인한 매도 잔량 (보호 coverage) -->
+    <select id="sessionSellCoverage" resultType="_long">
+        SELECT COALESCE(SUM(o.requested_qty - o.cumulative_filled), 0) FROM tb_order o
+          JOIN tb_order_intent i ON i.intent_id = o.intent_id
+         WHERE i.account_id = #{id} AND i.symbol = #{symbol} AND i.side = 'SELL' AND i.target_session = #{session}
+           AND o.state IN ('ACKNOWLEDGED', 'PARTIALLY_FILLED')
+    </select>
+
+    <update id="raisePositionStop">
+        UPDATE tb_position SET stop_price = GREATEST(COALESCE(stop_price, 0), #{stop}), version = version + 1
+         WHERE account_id = #{id} AND symbol = #{symbol}
+    </update>
+
+    <update id="markExitRequested">
+        UPDATE tb_position SET exit_requested_session = COALESCE(exit_requested_session, #{session}),
+               stop_price = GREATEST(COALESCE(stop_price, 0), #{stop}), version = version + 1
+         WHERE account_id = #{id} AND symbol = #{symbol}
+    </update>
+
+    <!-- NAV (9.2) -->
+
+    <insert id="insertNav">
+        INSERT INTO tb_nav_daily (account_id, session_date, cash, holdings_value, nav, unpriced_symbols)
+        VALUES (#{id}, #{session}, #{cash}, #{holdings}, #{nav}, #{unpriced})
+        ON CONFLICT (account_id, session_date) DO NOTHING
+    </insert>
+
+    <select id="navHistory" resultType="com.trading.execution.persistence.ExecutionMapper$NavRow">
+        SELECT session_date, nav FROM tb_nav_daily WHERE account_id = #{id} AND session_date &lt;= #{through}
+         ORDER BY session_date
+    </select>
+
+    <!-- 계획 조회 -->
+
+    <select id="approvedPlanFor" resultType="java.util.UUID">
+        SELECT plan_id FROM tb_order_plan_revision
+         WHERE account_id = #{id} AND target_session = #{session} AND status = 'APPROVED'
+         ORDER BY revision DESC LIMIT 1
+    </select>
+
+    <!-- 화면·API 조회 -->
+
+    <select id="recentPlans" resultType="map">
+        SELECT plan_id, target_session, revision, status, content_hash, content, created_at, expires_at
+          FROM tb_order_plan_revision WHERE account_id = #{id} ORDER BY created_at DESC, revision DESC LIMIT #{limit}
+    </select>
+
+    <select id="planItemRows" resultType="map">
+        SELECT item_no, symbol, side, intent_role, quantity, limit_price, stop_price, reserved_cash, reserved_risk,
+               evidence::text AS evidence
+          FROM tb_order_plan_item WHERE plan_id = #{planId} ORDER BY item_no
+    </select>
+
+    <select id="haltRows" resultType="map">
+        SELECT reason, actor, since FROM tb_account_halt WHERE account_id = #{id} ORDER BY reason
+    </select>
+
+    <select id="recentNav" resultType="map">
+        SELECT session_date, cash, holdings_value, nav, unpriced_symbols FROM tb_nav_daily
+         WHERE account_id = #{id} ORDER BY session_date DESC LIMIT #{limit}
+    </select>
+
+    <select id="recentOrders" resultType="map">
+        SELECT i.target_session, i.symbol, i.side, i.intent_role, i.order_type, i.quantity, i.limit_price, i.stop_price,
+               o.state, o.cumulative_filled, o.avg_fill_price, o.broker_order_id, o.updated_at
+          FROM tb_order o JOIN tb_order_intent i ON i.intent_id = o.intent_id
+         WHERE o.account_id = #{id} ORDER BY i.target_session DESC, o.updated_at DESC LIMIT #{limit}
+    </select>
 </mapper>

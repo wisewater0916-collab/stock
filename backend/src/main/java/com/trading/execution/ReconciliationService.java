@@ -108,14 +108,14 @@ public class ReconciliationService {
             AccountService.Account a = accounts.get(accountId);
             if (!matched) {
                 accounts.haltEntries(accountId, left > 0 ? "UNRESOLVED_ORDER" : "RECONCILIATION_MISMATCH", "reconciliation");
-            } else if (a.entryHalted() && ("UNRESOLVED_ORDER".equals(a.haltReason())
-                    || "RECONCILIATION_MISMATCH".equals(a.haltReason()))) {
-                // 외부 주문(EXTERNAL_ORDER)이나 낙폭 정지는 사람이 해제한다
-                accounts.clearHalt(accountId, "reconciled", "reconciliation");
+            } else {
+                // 대사가 해제할 수 있는 사유만 푼다. 외부 주문(EXTERNAL_ORDER)이나 낙폭 정지는 사람이 해제한다
+                accounts.clearHalt(accountId, "UNRESOLVED_ORDER", "reconciliation");
+                accounts.clearHalt(accountId, "RECONCILIATION_MISMATCH", "reconciliation");
             }
             // 10B.2: RETURNING → APP는 대사 일치 + UNRESOLVED 0건 + 미분류 EXTERNAL 0건일 때만. 아니면 MANUAL로 되돌린다.
             if (a.controlState() == AccountService.ControlState.RETURNING) {
-                boolean external = "EXTERNAL_ORDER".equals(accounts.get(accountId).haltReason());
+                boolean external = accounts.get(accountId).haltedFor("EXTERNAL_ORDER");
                 accounts.transition(accountId, matched && !external ? AccountService.ControlState.APP_CONTROL
                         : AccountService.ControlState.MANUAL_CONTROL, matched ? "reconciled" : "reconciliation mismatch",
                         "reconciliation");

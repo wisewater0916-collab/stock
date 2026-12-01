@@ -66,7 +66,8 @@ class ArchitectureTest {
     @Test
     void coreTradingTablesStayOnMyBatis() {
         noClasses().that().resideInAnyPackage("com.trading.marketdata..", "com.trading.backtest..",
-                        "com.trading.execution..", "com.trading.executiongateway..", "com.trading.strategy..",
+                        "com.trading.execution..", "com.trading.executiongateway..", "com.trading.operations..",
+                        "com.trading.strategy..",
                         "com.trading.risk..", "com.trading.analysis..")
                 .should().dependOnClassesThat().resideInAnyPackage("jakarta.persistence..", "org.springframework.data.jpa..",
                         "org.hibernate..")

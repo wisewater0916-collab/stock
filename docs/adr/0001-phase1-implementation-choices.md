@@ -8,7 +8,7 @@
 | # | 항목 | 결정 | 이유 / 후속 |
 |---|---|---|---|
 | 1 | Java 버전 | Java 21 (설계서는 17, 21 LTS 검토) | 서버에서 Docker로 실행하므로 런타임 제약이 없고 record·패턴 매칭을 쓴다 |
-| 2 | DB 접근 | MyBatis XML 매퍼 (설계서 "MyBatis 유지"). SQL은 `resources/mapper/**/*.xml`, 인터페이스 메서드 이름 = statement id. 단순 CRUD는 JPA 병행(#26) | 시점 SQL을 그대로 드러내기 위해. 메서드↔XML id 1:1과 애너테이션 SQL 금지는 시험으로 강제 |
+| 2 | DB 접근 | MyBatis XML 매퍼 (설계서 "MyBatis 유지"). SQL은 `resources/mapper/**/*.xml`, 인터페이스 메서드 이름 = statement id. 단순 CRUD는 JPA 병행(#26) | 시점 SQL을 그대로 드러내기 위해. 메서드↔XML id 1:1과 애너테이션 SQL 금지는 시험으로 강제. 시험 코드의 확인 조회도 `TestQueryMapper` + `src/test/resources/mapper/test/*.xml`로 같은 방식을 쓴다 (`classpath*:`로 main·test 매퍼를 모두 읽음) |
 | 3 | 데이터 제공처 | 제공처 중립 CSV 적재 | D009(제공처)는 Phase 0 확정. 어댑터는 제공처 결정 후 추가 |
 | 4 | 종목 식별 | `symbol` 문자열 | 티커 변경 이력(TB_SYMBOL_HISTORY)은 제공처 확정 후 instrument_id로 전환 |
 | 5 | 환율 | 고정 환율 설정값(기본 1,400) | `tb_fx_rate` 스키마만 준비. 일별 환율 적재는 후속. USD 성과는 영향 없음, KRW 환산만 근사 |
@@ -31,15 +31,27 @@
 | # | 항목 | 결정 | 이유 / 후속 |
 |---|---|---|---|
 | 19 | DB 접근 (집행) | MyBatis 매퍼 `ExecutionMapper` + `mapper/execution/ExecutionMapper.xml` (#2와 통일). 세션 캐시는 `local-cache-scope: statement` | 행 잠금(FOR UPDATE) 뒤 재조회가 캐시된 이전 결과를 받지 않게. `JdbcTemplate`/`JdbcClient` 사용은 ArchUnit으로 금지 |
-| 20 | PaperBroker | 프로세스 메모리 모의 브로커, client_order_id 멱등, 장애 주입(응답 유실·연결 거부·중복 전달) | 재시작 시 브로커 상태가 사라지므로 장기 PAPER 운영 전 영속화 또는 증권사 모의계좌로 교체 |
-| 21 | 전략 청산 주문 | 다음 세션 시가 MARKET 매도 (E1 근사) | 청산 계층(D025) 확정 전 임시. 보호 stop 갱신(9.8)은 후속 |
+| 20 | PaperBroker | 프로세스 메모리 모의 브로커, client_order_id 멱등, 장애 주입(응답 유실·연결 거부·중복 전달). 세션 S가 끝나고 S 일봉이 적재되면 `PaperSessionRunner`가 그 일봉으로 체결·만료시킨다 | 재시작 시 브로커 상태가 사라져 다음 대사가 불일치로 신규 진입을 막는다. 장기 PAPER 운영 전 영속화 또는 증권사 모의계좌로 교체 |
+| 21 | 전략 청산 주문 | 계좌별 `exit_tier`. E1(기본): 다음 세션 시가 MARKET 매도. E2: 매도 주문 없이 보호 stop을 직전 종가 × (1 − 0.3%)로 끌어올리고, 이후 세션마다 승인 없이 다시 올린다(내리지 않음) | 청산 계층(D025)은 Phase 0에서 확정. 백테스트 E1/E2와 같은 규칙 |
 | 22 | 계획 내용 저장 | canonical JSON을 TEXT로 저장 | JSONB는 키 순서를 바꿔 해시 재계산이 깨진다 |
 | 23 | 예약 시 수량 | 승인 수량보다 리스크 허용량이 작으면 그 항목을 실행하지 않음 (수량 축소 없음) | 10.2 "더 작은 수량도 새 revision" |
 | 24 | Gateway 단일성 | 계좌별 lease(5분). 만료 전 다른 인스턴스는 인수 불가 | 자동 failover 금지(2A.2). 수동 takeover 절차는 후속 |
-| 25 | PAPER 손실 한도 | 아직 NAV 일별 기록이 없어 낙폭·일일 손실 규칙 미적용 (백테스트에는 적용) | 다음 단계에서 TB_NAV_DAILY와 함께 적용 |
+| 25 | PAPER 손실 한도 | 장 마감 NAV를 `tb_nav_daily`에 한 번 기록(추가 전용)하고, 기록 전체를 백테스트와 같은 `LossGuard`에 다시 넣어 단계를 정한다. 전일 손실 → 다음 세션 하루 진입 정지, 낙폭 −12% → 사람이 풀 때까지 정지, HALF_RISK·5일 손실 → 위험률 0.5배 | 종가가 없는 보유 종목은 마지막 종가(없으면 평균단가)로 평가하고 `unpriced_symbols`에 남긴다 |
 
 ## DB 접근 분담 (2026-12-01 사용자 결정: JPA 병행)
 
 | # | 항목 | 결정 | 이유 / 후속 |
 |---|---|---|---|
 | 26 | JPA·MyBatis 분담 | **MyBatis**: 시점 데이터(marketdata), 백테스트, 주문 집행(execution, executiongateway). **JPA(Spring Data)**: 사용자·인증·설정·화면용 단순 CRUD 테이블 | 테이블마다 소유 방식은 하나. 같은 행을 둘이 함께 쓰면 영속성 컨텍스트가 FOR UPDATE 뒤 옛 값을 줄 수 있어서. 스키마는 Flyway만 바꾸고 JPA는 `ddl-auto: validate`. 핵심 패키지의 JPA 의존은 ArchUnit으로 금지 |
+
+## PAPER 일일 운영 (PR 3)
+
+| # | 항목 | 결정 | 이유 / 후속 |
+|---|---|---|---|
+| 27 | 보호 주문 | 개장 전에 보유 포지션마다 그 세션의 DAY STOP 매도를 하나 낸다. 한 포지션에 살아 있는 매도는 항상 하나 (E1 청산 매도가 있으면 보호를 내지 않음). 이전 세션 매도가 끝났다고 확인되지 않으면 겹쳐 내지 않는다 | 9.8 "DAY 보호는 PAPER에서 검증", 9.4 중첩 매도 금지. **한계:** 진입 체결 당일 남은 시간은 보호가 없다(다음 세션부터). 브로커 보호 기능은 Phase 0(F1–F5)에서 확인 |
+| 28 | 보호 coverage | 제출 후 브로커 접수가 확인된 이번 세션 매도 잔량 ≥ 보유량이어야 PROTECTED. 아니면 `PROTECTION_DEGRADED`로 신규 진입 정지 + SEV-1 로그, 다음 갱신에서 덮이면 자동 해제 | 9.7. 경보 채널(텔레그램)은 후속 |
+| 29 | 진입 정지 사유 | 사유를 `tb_account_halt`에 여러 개 동시에 둔다. 각 사유는 건 쪽이 푼다: 대사(UNRESOLVED_ORDER, RECONCILIATION_MISMATCH), 손실 한도(PRIOR_DAY_LOSS), 보호(PROTECTION_DEGRADED), 운영(PRE_OPEN_MISSED). EXTERNAL_ORDER·DRAWDOWN_HALT는 사람만 푼다 | 한 사유가 풀리며 다른 사유까지 지우는 일을 막는다. 사람 해제 API는 인증과 함께 PR 4 |
+| 30 | 운영 시각 | 마감 + 데이터 지연(2시간) 후 마감 작업, 승인 마감 = 개장 90분 전, 개장 전 작업 = 개장 60분 전 ~ 15분 전. 이 창을 놓치면 늦게 제출하지 않고 SKIPPED_LATE (보유가 있으면 PRE_OPEN_MISSED 정지) | 3장 일과(21:00/22:00 KST)를 뉴욕 캘린더 기준으로 옮김. 16.1 늦은 catch-up 금지 |
+| 31 | 스케줄러 | Quartz JDBC JobStore에 driver 하나(5분 주기, 동시 실행 금지, misfire는 다음 주기). 작업은 `tb_job_run`의 run_key(작업·계좌·세션)로 한 번만 성공, 단계는 `tb_job_step`에 기록. 실패는 5회까지 재시도 후 dead-letter, 데이터 미적재(WAITING_DATA)는 횟수에 세지 않음 | 4장 Quartz, 16.1. 기본 꺼짐(`TRADING_SCHEDULER_ENABLED=true`로 켬) |
+| 32 | 운영 계좌 | PAPER 프로세스당 계좌 하나(`PAPER_ACCOUNT_ID`, 없으면 시작 시 7,142.857143 USD로 생성) | PaperBroker가 계좌 하나만 흉내 낸다 |
+| 33 | 승인 API | `/api/paper/plans/{id}/approve`는 화면에 보인 content hash를 같이 받아야 한다. 인증 없이 127.0.0.1에만 열림 | PR 4에서 비밀번호+TOTP와 승인 화면 뒤로 옮긴다 |

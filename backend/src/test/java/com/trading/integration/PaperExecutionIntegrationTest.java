@@ -19,6 +19,7 @@ import com.trading.strategy.ExitDecision;
 import com.trading.strategy.HeldPosition;
 import com.trading.strategy.TradingStrategy;
 import com.trading.support.SyntheticMarket;
+import com.trading.support.TestQueryMapper;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
@@ -27,7 +28,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import com.trading.execution.persistence.ExecutionMapper;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -77,7 +77,7 @@ class PaperExecutionIntegrationTest {
     @Autowired PlanService plans;
     @Autowired InboxService inbox;
     @Autowired ReconciliationService recon;
-    @Autowired JdbcClient db; // 시험 검증용 직접 조회
+    @Autowired TestQueryMapper q; // 시험 결과 확인용 조회 (XML 매퍼)
     @Autowired ExecutionMapper mapper;
     @Autowired TransactionTemplate tx;
 
@@ -135,12 +135,8 @@ class PaperExecutionIntegrationTest {
                 SyntheticMarket.CAL.sessionClose(d));
     }
 
-    long count(String sql, Object... params) {
-        return db.sql(sql).params(params).query(Long.class).single();
-    }
-
     String orderState(UUID intent) {
-        return db.sql("SELECT state FROM tb_order WHERE intent_id = ?").param(intent).query(String.class).single();
+        return q.orderState(intent);
     }
 
     @Test
@@ -160,8 +156,8 @@ class PaperExecutionIntegrationTest {
         recon.sync(account, gateway);
 
         assertThat(orderState(intent)).isEqualTo("FILLED");
-        assertThat(count("SELECT quantity FROM tb_position WHERE account_id = ? AND symbol = 'AAA'", account)).isEqualTo(7);
-        assertThat(count("SELECT COUNT(*) FROM tb_risk_reservation WHERE account_id = ? AND NOT released", account)).isZero();
+        assertThat(q.positionQuantity(account, "AAA")).isEqualTo(7);
+        assertThat(q.activeReservations(account, null)).isZero();
         assertThat(recon.reconcile(account, gateway).matched()).isTrue();
 
         // 청산 계획 (다음 판단)
@@ -175,7 +171,7 @@ class PaperExecutionIntegrationTest {
         gateway.dispatch(account);
         runSession(D2, "102", "103", "101", "102");
         recon.sync(account, gateway);
-        assertThat(count("SELECT quantity FROM tb_position WHERE account_id = ? AND symbol = 'AAA'", account)).isZero();
+        assertThat(q.positionQuantity(account, "AAA")).isZero();
         assertThat(recon.reconcile(account, gateway).matched()).isTrue();
     }
 
@@ -187,7 +183,7 @@ class PaperExecutionIntegrationTest {
         assertThatThrownBy(() -> plans.approve(p.planId(), p.contentHash(), "hs")).hasMessageContaining("APPROVED");
         plans.reserve(p.planId(), view(D0), risk);
         assertThatThrownBy(() -> plans.reserve(p.planId(), view(D0), risk)).hasMessageContaining("RESERVED");
-        assertThat(count("SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ?", account)).isEqualTo(1);
+        assertThat(q.intents(account, null, null, null, null, null, null)).isEqualTo(1);
     }
 
     @Test
@@ -240,8 +236,8 @@ class PaperExecutionIntegrationTest {
         // 5. 이벤트 동기화 두 번 (중복 전달 포함) → 체결은 한 번만
         recon.sync(account, gateway);
         recon.sync(account, gateway);
-        assertThat(count("SELECT COUNT(*) FROM tb_execution WHERE account_id = ?", account)).isEqualTo(1);
-        assertThat(count("SELECT quantity FROM tb_position WHERE account_id = ? AND symbol = 'AAA'", account)).isEqualTo(7);
+        assertThat(q.executions(account, null)).isEqualTo(1);
+        assertThat(q.positionQuantity(account, "AAA")).isEqualTo(7);
         assertThat(orderState(intent)).isEqualTo("FILLED");
 
         // 6. 수동 대응 종료 → RETURNING → 대사 일치 시에만 APP_CONTROL, 진입 정지 해제
@@ -265,7 +261,7 @@ class PaperExecutionIntegrationTest {
         assertThat(r.matched()).isFalse();
         assertThat(r.differences()).anyMatch(d -> d.startsWith("UNRESOLVED_NOT_FOUND"));
         assertThat(orderState(intent)).isEqualTo("UNRESOLVED");
-        assertThat(count("SELECT COUNT(*) FROM tb_risk_reservation WHERE intent_id = ? AND NOT released", intent)).isEqualTo(1);
+        assertThat(q.activeReservations(null, intent)).isEqualTo(1);
         assertThat(accounts.get(account).entryHalted()).isTrue();
         assertThat(broker.submitCalls()).isEqualTo(1);
     }
@@ -277,7 +273,7 @@ class PaperExecutionIntegrationTest {
         assertThat(accounts.get(account).haltReason()).isEqualTo("EXTERNAL_ORDER");
         recon.reconcile(account, gateway);
         assertThat(accounts.get(account).entryHalted()).isTrue(); // 대사로 자동 해제하지 않음
-        assertThat(count("SELECT COUNT(*) FROM tb_execution WHERE account_id = ? AND source = 'EXTERNAL'", account)).isEqualTo(1);
+        assertThat(q.executions(account, "EXTERNAL")).isEqualTo(1);
     }
 
     @Test
@@ -286,7 +282,7 @@ class PaperExecutionIntegrationTest {
         UUID intent = plans.reserve(p.planId(), view(D0), risk).intents().get(0);
         accounts.transition(account, ControlState.HANDOVER, "user request", "hs");
         assertThat(orderState(intent)).isEqualTo("VOID_UNSENT");
-        assertThat(count("SELECT COUNT(*) FROM tb_risk_reservation WHERE intent_id = ? AND NOT released", intent)).isZero();
+        assertThat(q.activeReservations(null, intent)).isZero();
         assertThat(gateway.dispatch(account).sent()).isZero();
         assertThat(broker.submitCalls()).isZero();
     }

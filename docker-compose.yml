@@ -29,7 +29,8 @@ services:
       DB_USER: trading
       DB_PASSWORD: ${DB_PASSWORD}
       SERVER_ADDRESS: 0.0.0.0
-      TRADING_MODE: BACKTEST
+      TRADING_MODE: ${TRADING_MODE:-BACKTEST}
+      TRADING_SCHEDULER_ENABLED: ${TRADING_SCHEDULER_ENABLED:-false}
       GIT_COMMIT: ${GIT_COMMIT:-dev}
     # 인증 구현 전까지 호스트의 127.0.0.1에만 공개한다 (외부는 SSH 터널로 접근)
     ports:

@@ -24,7 +24,16 @@ public class AccountService {
             ControlState.MANUAL_CONTROL, Set.of(ControlState.RETURNING),
             ControlState.RETURNING, Set.of(ControlState.APP_CONTROL, ControlState.MANUAL_CONTROL));
 
-    public record Account(String accountId, ControlState controlState, boolean entryHalted, String haltReason, long version) {}
+    /** 청산 계층 (설계서 9.6A). E1: 청산 신호 다음 세션 시가 매도. E2: 보호 stop을 끌어올려 가격이 내려올 때 청산. */
+    public enum ExitTier { E1_NEXT_OPEN, E2_STOP_RATCHET }
+
+    /** haltReason은 걸려 있는 모든 정지 사유를 사전순으로 쉼표로 이은 값이다. */
+    public record Account(String accountId, ControlState controlState, boolean entryHalted, String haltReason, long version,
+                          ExitTier exitTier) {
+        public boolean haltedFor(String reason) {
+            return haltReason != null && java.util.Arrays.asList(haltReason.split(",")).contains(reason);
+        }
+    }
 
     private final ExecutionMapper db;
 
@@ -74,18 +83,31 @@ public class AccountService {
         db.voidPendingOutbox(accountId);
     }
 
-    /** 신규 진입 정지. 같은 트랜잭션에서 계좌를 잠근 호출자가 쓴다. */
+    /** 신규 진입 정지 사유 추가. 이미 걸린 사유면 아무것도 하지 않는다. 사유마다 따로 해제된다. */
     public void haltEntries(String accountId, String reason, String actor) {
         Account a = get(accountId);
-        if (a.entryHalted() && reason.equals(a.haltReason())) return;
-        db.setEntryHalt(accountId, true, reason);
+        if (db.insertHalt(accountId, reason, actor) == 0) return;
+        db.refreshHaltSummary(accountId);
         db.insertAccountStateEvent(accountId, a.controlState().name(), a.controlState().name(), true, "HALT:" + reason, actor);
     }
 
+    /** 해당 사유만 해제한다. 다른 사유가 남아 있으면 계속 정지 상태다. */
     public void clearHalt(String accountId, String reason, String actor) {
         Account a = get(accountId);
-        if (!a.entryHalted()) return;
-        db.setEntryHalt(accountId, false, null);
-        db.insertAccountStateEvent(accountId, a.controlState().name(), a.controlState().name(), false, "CLEAR:" + reason, actor);
+        if (db.deleteHalt(accountId, reason) == 0) return;
+        db.refreshHaltSummary(accountId);
+        boolean still = get(accountId).entryHalted();
+        db.insertAccountStateEvent(accountId, a.controlState().name(), a.controlState().name(), still, "CLEAR:" + reason, actor);
+    }
+
+    public void setExitTier(String accountId, ExitTier tier, String actor) {
+        Account a = lock(accountId);
+        db.setExitTier(accountId, tier.name());
+        db.insertAccountStateEvent(accountId, a.controlState().name(), a.controlState().name(), a.entryHalted(),
+                "EXIT_TIER:" + tier, actor);
+    }
+
+    public java.util.List<String> paperAccountIds() {
+        return db.accountIds();
     }
 }

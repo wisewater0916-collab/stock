@@ -35,7 +35,15 @@ public interface ExecutionMapper {
 
     void setControlState(@Param("id") String accountId, @Param("state") String state);
 
-    void setEntryHalt(@Param("id") String accountId, @Param("halted") boolean halted, @Param("reason") String reason);
+    int insertHalt(@Param("id") String accountId, @Param("reason") String reason, @Param("actor") String actor);
+
+    int deleteHalt(@Param("id") String accountId, @Param("reason") String reason);
+
+    void refreshHaltSummary(String accountId);
+
+    void setExitTier(@Param("id") String accountId, @Param("tier") String tier);
+
+    List<String> accountIds();
 
     void insertAccountStateEvent(@Param("id") String accountId, @Param("from") String from, @Param("to") String to,
                                  @Param("halted") boolean halted, @Param("reason") String reason, @Param("actor") String actor);
@@ -181,4 +189,45 @@ public interface ExecutionMapper {
     void insertReconciliationRun(@Param("runId") UUID runId, @Param("id") String accountId, @Param("matched") boolean matched,
                                  @Param("differences") String differencesJson, @Param("resolved") int resolved,
                                  @Param("left") int unresolvedLeft);
+
+    // ---------------------------------------------------------------- 보호 주문 (9.7, 9.8)
+
+    boolean intentExists(@Param("id") String accountId, @Param("sourceType") String sourceType,
+                         @Param("sourceId") String sourceId);
+
+    long priorSessionOpenSells(@Param("id") String accountId, @Param("symbol") String symbol,
+                               @Param("session") LocalDate session);
+
+    long sessionSellCoverage(@Param("id") String accountId, @Param("symbol") String symbol,
+                             @Param("session") LocalDate session);
+
+    void raisePositionStop(@Param("id") String accountId, @Param("symbol") String symbol, @Param("stop") BigDecimal stop);
+
+    void markExitRequested(@Param("id") String accountId, @Param("symbol") String symbol,
+                           @Param("session") LocalDate session, @Param("stop") BigDecimal stop);
+
+    // ---------------------------------------------------------------- NAV (9.2)
+
+    int insertNav(@Param("id") String accountId, @Param("session") LocalDate session, @Param("cash") BigDecimal cash,
+                  @Param("holdings") BigDecimal holdings, @Param("nav") BigDecimal nav, @Param("unpriced") String unpriced);
+
+    List<NavRow> navHistory(@Param("id") String accountId, @Param("through") LocalDate through);
+
+    record NavRow(LocalDate sessionDate, BigDecimal nav) {}
+
+    // ---------------------------------------------------------------- 계획 조회
+
+    UUID approvedPlanFor(@Param("id") String accountId, @Param("session") LocalDate session);
+
+    // ---------------------------------------------------------------- 화면·API 조회
+
+    List<Map<String, Object>> recentPlans(@Param("id") String accountId, @Param("limit") int limit);
+
+    List<Map<String, Object>> planItemRows(UUID planId);
+
+    List<Map<String, Object>> haltRows(String accountId);
+
+    List<Map<String, Object>> recentNav(@Param("id") String accountId, @Param("limit") int limit);
+
+    List<Map<String, Object>> recentOrders(@Param("id") String accountId, @Param("limit") int limit);
 }
