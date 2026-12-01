@@ -1,0 +1,43 @@
+# PAPER/BACKTEST 단일 호스트 구성 (설계서 4장, 00A P-1). 2 vCPU / 4GB RAM 기준 메모리 상한.
+# 실전(LIVE) endpoint·키는 이 구성에 존재하지 않는다.
+services:
+  db:
+    image: postgres:17.6
+    environment:
+      POSTGRES_DB: trading
+      POSTGRES_USER: trading
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+    command: ["postgres", "-c", "config_file=/etc/postgresql/postgresql.conf"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - pgwal:/wal-archive
+      - ./infrastructure/postgres/postgresql.conf:/etc/postgresql/postgresql.conf:ro
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trading -d trading"]
+      interval: 10s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/trading
+      DB_USER: trading
+      DB_PASSWORD: ${DB_PASSWORD}
+      SERVER_ADDRESS: 0.0.0.0
+      TRADING_MODE: BACKTEST
+      GIT_COMMIT: ${GIT_COMMIT:-dev}
+    # 인증 구현 전까지 호스트의 127.0.0.1에만 공개한다 (외부는 SSH 터널로 접근)
+    ports:
+      - "127.0.0.1:8080:8080"
+    mem_limit: 1536m
+    cpus: 1.5
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  pgwal:

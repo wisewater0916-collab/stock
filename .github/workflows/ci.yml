@@ -1,0 +1,43 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17.6
+        env:
+          POSTGRES_DB: trading_test
+          POSTGRES_USER: trading
+          POSTGRES_PASSWORD: trading
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U trading -d trading_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      # 이 저장소는 SHA-256 git 객체 형식이라 actions/checkout(SHA-1 전제)이 ref를 찾지 못한다
+      - name: Checkout (SHA-256 repository)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}"
+          git fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Test (unit + PostgreSQL integration)
+        working-directory: backend
+        env:
+          TEST_DB_URL: jdbc:postgresql://localhost:5432/trading_test
+          TEST_DB_USER: trading
+          TEST_DB_PASSWORD: trading
+        run: mvn -B verify
