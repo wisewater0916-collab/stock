@@ -27,6 +27,7 @@ class MapperXmlBindingTest {
         check(BacktestMapper.class, "mapper/backtest/BacktestMapper.xml");
         check(ExecutionMapper.class, "mapper/execution/ExecutionMapper.xml");
         check(com.trading.operations.persistence.OpsMapper.class, "mapper/operations/OpsMapper.xml");
+        check(com.trading.support.TestQueryMapper.class, "mapper/test/TestQueryMapper.xml");
     }
 
     @Test
@@ -36,6 +37,15 @@ class MapperXmlBindingTest {
                 .orShould().dependOnClassesThat().haveFullyQualifiedName("org.apache.ibatis.annotations.Update")
                 .orShould().dependOnClassesThat().haveFullyQualifiedName("org.apache.ibatis.annotations.Delete")
                 .check(ArchitectureTest.CLASSES);
+    }
+
+    /** 시험 코드도 SQL을 문자열로 직접 실행하지 않는다 (Spring JDBC 금지). */
+    @Test
+    void testsDoNotUseSpringJdbc() {
+        noClasses().should().dependOnClassesThat().resideInAnyPackage("org.springframework.jdbc.core..")
+                .check(new com.tngtech.archunit.core.importer.ClassFileImporter()
+                        .withImportOption(com.tngtech.archunit.core.importer.ImportOption.Predefined.ONLY_INCLUDE_TESTS)
+                        .importPackages("com.trading"));
     }
 
     private static void check(Class<?> mapper, String resource) throws Exception {

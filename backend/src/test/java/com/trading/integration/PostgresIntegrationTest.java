@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.jdbc.core.JdbcTemplate;
+import com.trading.support.TestQueryMapper;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
@@ -46,7 +46,7 @@ class PostgresIntegrationTest {
     @Autowired MarketDataMapper mapper;
     @Autowired BacktestService backtests;
     @Autowired BacktestMapper backtestMapper;
-    @Autowired JdbcTemplate jdbc;
+    @Autowired TestQueryMapper q;
 
     final String provider = "TEST-" + UUID.randomUUID().toString().substring(0, 8);
     final String universe = "U-" + provider;
@@ -109,9 +109,9 @@ class PostgresIntegrationTest {
         LocalDate d = LocalDate.of(2024, 6, 4);
         importer.importDailyBars(provider, "x.csv", barsCsv(List.of(SyntheticMarket.bar("YYY", d, "10", "11", "9", "10", 1))),
                 MarketDataImportService.Mode.RESEARCH_BACKFILL);
-        assertThatThrownBy(() -> jdbc.update("UPDATE tb_daily_bar_revision SET close_price = 1 WHERE provider = ?", provider))
+        assertThatThrownBy(() -> q.updateBarClose(provider))
                 .hasMessageContaining("append-only");
-        assertThatThrownBy(() -> jdbc.update("DELETE FROM tb_raw_payload WHERE provider = ?", provider))
+        assertThatThrownBy(() -> q.deletePayloads(provider))
                 .hasMessageContaining("append-only");
     }
 

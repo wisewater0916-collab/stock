@@ -20,6 +20,7 @@ import com.trading.operations.DailyOperationsService;
 import com.trading.operations.JobRunService;
 import com.trading.operations.OpsProperties;
 import com.trading.risk.CostModel;
+import com.trading.support.TestQueryMapper;
 import com.trading.strategy.EntryCandidate;
 import com.trading.strategy.ExitDecision;
 import com.trading.strategy.HeldPosition;
@@ -32,7 +33,6 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -91,7 +91,7 @@ class DailyOperationsIntegrationTest {
     @Autowired MarketDataMapper marketData;
     @Autowired ExecutionMapper mapper;
     @Autowired TransactionTemplate tx;
-    @Autowired JdbcClient db; // 시험 검증용 직접 조회
+    @Autowired TestQueryMapper q; // 시험 결과 확인용 조회 (XML 매퍼)
 
     static final LocalDate D0 = LocalDate.of(2024, 6, 3), D1 = LocalDate.of(2024, 6, 4), D2 = LocalDate.of(2024, 6, 5),
             D3 = LocalDate.of(2024, 6, 6);
@@ -161,18 +161,12 @@ class DailyOperationsIntegrationTest {
     }
 
     void approveLatest(LocalDate session) {
-        Map<String, Object> p = db.sql("""
-                SELECT plan_id, content_hash FROM tb_order_plan_revision WHERE account_id = ? AND target_session = ?
-                 ORDER BY revision DESC LIMIT 1""").params(account, session).query().singleRow();
+        Map<String, Object> p = q.latestPlan(account, session);
         plans.approve((UUID) p.get("plan_id"), (String) p.get("content_hash"), "hs");
     }
 
-    long count(String sql, Object... params) {
-        return db.sql(sql).params(params).query(Long.class).single();
-    }
-
     String job(String key) {
-        return db.sql("SELECT status FROM tb_job_run WHERE run_key = ?").param(key).query(String.class).single();
+        return q.jobStatus(key);
     }
 
     long held() {
@@ -196,13 +190,11 @@ class DailyOperationsIntegrationTest {
         assertThat(qty).isPositive();
         assertThat(job("POST_CLOSE:" + account + ":" + D0)).isEqualTo("SUCCEEDED");
         assertThat(job("PRE_OPEN:" + account + ":" + D1)).isEqualTo("SUCCEEDED");
-        assertThat(count("SELECT COUNT(*) FROM tb_nav_daily WHERE account_id = ?", account)).isEqualTo(2);
+        assertThat(q.navRows(account)).isEqualTo(2);
 
         // D2 개장 전: 보유 전량에 DAY STOP 보호 하나, 브로커 접수 확인 → coverage 완료
         preOpen(D2);
-        assertThat(count("""
-                SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ? AND intent_role = 'PROTECTIVE_EXIT'
-                   AND order_type = 'STOP' AND quantity = ? AND stop_price = 95 AND target_session = ?""", account, qty, D2))
+        assertThat(q.intents(account, D2, null, "PROTECTIVE_EXIT", "STOP", qty, new BigDecimal("95")))
                 .isEqualTo(1);
         assertThat(accounts.get(account).entryHalted()).isFalse();
         int calls = broker.submitCalls();
@@ -214,11 +206,11 @@ class DailyOperationsIntegrationTest {
         afterClose(D2);
         assertThat(held()).isZero();
         assertThat(job("POST_CLOSE:" + account + ":" + D2)).isEqualTo("SUCCEEDED");
-        assertThat(count("SELECT COUNT(*) FROM tb_reconciliation_run WHERE account_id = ? AND NOT matched", account)).isZero();
+        assertThat(q.unmatchedReconciliations(account)).isZero();
 
         // D3 개장 전: 보유가 없으니 보호 주문도 없다. 전 세션 보호는 만료가 아니라 체결로 끝났다
         preOpen(D3);
-        assertThat(count("SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ? AND target_session = ?", account, D3)).isZero();
+        assertThat(q.intents(account, D3, null, null, null, null, null)).isZero();
     }
 
     @Test
@@ -235,12 +227,8 @@ class DailyOperationsIntegrationTest {
 
         preOpen(D2);
         // 시가 청산 매도 하나만 있고 보호 stop은 내지 않는다 (같은 수량을 두 번 팔 수 없다)
-        assertThat(count("SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ? AND side = 'SELL' AND target_session = ?",
-                account, D2)).isEqualTo(1);
-        assertThat(count("""
-                SELECT COUNT(*) FROM tb_order_intent i JOIN tb_order o ON o.intent_id = i.intent_id
-                 WHERE i.account_id = ? AND i.intent_role = 'STRATEGY_EXIT' AND i.order_type = 'MARKET' AND i.quantity = ?
-                   AND o.state = 'ACKNOWLEDGED'""", account, qty)).isEqualTo(1);
+        assertThat(q.intents(account, D2, "SELL", null, null, null, null)).isEqualTo(1);
+        assertThat(q.acknowledgedOrders(account, "STRATEGY_EXIT", "MARKET", qty)).isEqualTo(1);
         assertThat(accounts.get(account).entryHalted()).isFalse(); // 청산 매도가 coverage를 채운다
         bar(D2, "101", "102", "100", "101");
         afterClose(D2);
@@ -262,20 +250,15 @@ class DailyOperationsIntegrationTest {
 
         preOpen(D2);
         // 매도 주문은 보호 stop 하나뿐이고, 발동가가 직전 종가 100 × (1 − 0.3%) = 99.70으로 올라갔다
-        assertThat(count("SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ? AND side = 'SELL' AND target_session = ?",
-                account, D2)).isEqualTo(1);
-        assertThat(count("""
-                SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ? AND intent_role = 'PROTECTIVE_EXIT'
-                   AND stop_price = 99.70 AND quantity = ? AND target_session = ?""", account, qty, D2)).isEqualTo(1);
+        assertThat(q.intents(account, D2, "SELL", null, null, null, null)).isEqualTo(1);
+        assertThat(q.intents(account, D2, "SELL", "PROTECTIVE_EXIT", null, qty, new BigDecimal("99.70"))).isEqualTo(1);
 
         // D2는 계속 올라 체결 안 됨 → D3에는 새 종가 104 기준으로 다시 끌어올린다 (승인 없이, 내리지 않음)
         bar(D2, "101", "105", "100", "104");
         afterClose(D2);
         assertThat(held()).isEqualTo(qty);
         preOpen(D3);
-        assertThat(count("""
-                SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ? AND intent_role = 'PROTECTIVE_EXIT'
-                   AND stop_price = 103.68 AND target_session = ?""", account, D3)).isEqualTo(1);
+        assertThat(q.intents(account, D3, "SELL", "PROTECTIVE_EXIT", null, null, new BigDecimal("103.68"))).isEqualTo(1);
     }
 
     @Test
@@ -296,9 +279,7 @@ class DailyOperationsIntegrationTest {
         NOW.set(calendar.sessionClose(D2).plus(Duration.ofHours(3)));
         ops.tick();
         preOpen(D3);
-        assertThat(count("""
-                SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ? AND intent_role = 'PROTECTIVE_EXIT'
-                   AND target_session = ?""", account, D3)).isEqualTo(1);
+        assertThat(q.intents(account, D3, "SELL", "PROTECTIVE_EXIT", null, null, null)).isEqualTo(1);
         assertThat(accounts.get(account).haltedFor(ProtectionService.DEGRADED)).isFalse();
     }
 
@@ -328,7 +309,7 @@ class DailyOperationsIntegrationTest {
         ops.tick();
         assertThat(job("POST_CLOSE:" + account + ":" + D1)).isEqualTo("SUCCEEDED");
         assertThat(held()).isPositive();
-        assertThat(count("SELECT attempts FROM tb_job_run WHERE run_key = ?", "POST_CLOSE:" + account + ":" + D1)).isEqualTo(1); // 데이터 대기는 실패 횟수에 세지 않는다
+        assertThat(q.jobAttempts("POST_CLOSE:" + account + ":" + D1)).isEqualTo(1); // 데이터 대기는 실패 횟수에 세지 않는다
     }
 
     @Test
@@ -353,11 +334,10 @@ class DailyOperationsIntegrationTest {
         assertThat(accounts.get(a).haltedFor(NavService.DRAWDOWN_HALT)).isTrue();
         // 같은 세션 재기록은 무시 (추가 전용)
         nav.recordClose(a, LocalDate.of(2024, 6, 7), empty);
-        assertThat(count("SELECT COUNT(*) FROM tb_nav_daily WHERE account_id = ?", a)).isEqualTo(5);
+        assertThat(q.navRows(a)).isEqualTo(5);
     }
 
     void adjust(String a, String amount) {
-        db.sql("INSERT INTO tb_cash_ledger (account_id, entry_type, amount, reference) VALUES (?, 'ADJUSTMENT', ?, ?)")
-                .params(a, new BigDecimal(amount), "test-" + UUID.randomUUID()).update();
+        q.insertAdjustment(a, new BigDecimal(amount), "test-" + UUID.randomUUID());
     }
 }

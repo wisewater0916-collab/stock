@@ -8,7 +8,7 @@
 | # | 항목 | 결정 | 이유 / 후속 |
 |---|---|---|---|
 | 1 | Java 버전 | Java 21 (설계서는 17, 21 LTS 검토) | 서버에서 Docker로 실행하므로 런타임 제약이 없고 record·패턴 매칭을 쓴다 |
-| 2 | DB 접근 | MyBatis XML 매퍼 (설계서 "MyBatis 유지"). SQL은 `resources/mapper/**/*.xml`, 인터페이스 메서드 이름 = statement id. 단순 CRUD는 JPA 병행(#26) | 시점 SQL을 그대로 드러내기 위해. 메서드↔XML id 1:1과 애너테이션 SQL 금지는 시험으로 강제 |
+| 2 | DB 접근 | MyBatis XML 매퍼 (설계서 "MyBatis 유지"). SQL은 `resources/mapper/**/*.xml`, 인터페이스 메서드 이름 = statement id. 단순 CRUD는 JPA 병행(#26) | 시점 SQL을 그대로 드러내기 위해. 메서드↔XML id 1:1과 애너테이션 SQL 금지는 시험으로 강제. 시험 코드의 확인 조회도 `TestQueryMapper` + `src/test/resources/mapper/test/*.xml`로 같은 방식을 쓴다 (`classpath*:`로 main·test 매퍼를 모두 읽음) |
 | 3 | 데이터 제공처 | 제공처 중립 CSV 적재 | D009(제공처)는 Phase 0 확정. 어댑터는 제공처 결정 후 추가 |
 | 4 | 종목 식별 | `symbol` 문자열 | 티커 변경 이력(TB_SYMBOL_HISTORY)은 제공처 확정 후 instrument_id로 전환 |
 | 5 | 환율 | 고정 환율 설정값(기본 1,400) | `tb_fx_rate` 스키마만 준비. 일별 환율 적재는 후속. USD 성과는 영향 없음, KRW 환산만 근사 |

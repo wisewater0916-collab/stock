@@ -34,7 +34,7 @@ spring:
 
 mybatis:
   # SQL은 XML 매퍼에 둔다. namespace = 매퍼 인터페이스, statement id = 메서드 이름
-  mapper-locations: classpath:mapper/**/*.xml
+  mapper-locations: classpath*:mapper/**/*.xml
   type-handlers-package: com.trading.common.mybatis
   configuration:
     map-underscore-to-camel-case: true
