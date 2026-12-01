@@ -8,7 +8,7 @@
 | # | 항목 | 결정 | 이유 / 후속 |
 |---|---|---|---|
 | 1 | Java 버전 | Java 21 (설계서는 17, 21 LTS 검토) | 서버에서 Docker로 실행하므로 런타임 제약이 없고 record·패턴 매칭을 쓴다 |
-| 2 | DB 접근 | MyBatis 애너테이션 매퍼 (설계서 "MyBatis 유지"). 단순 CRUD는 JPA 병행(#26) | 시점 SQL을 그대로 드러내기 위해 |
+| 2 | DB 접근 | MyBatis XML 매퍼 (설계서 "MyBatis 유지"). SQL은 `resources/mapper/**/*.xml`, 인터페이스 메서드 이름 = statement id. 단순 CRUD는 JPA 병행(#26) | 시점 SQL을 그대로 드러내기 위해. 메서드↔XML id 1:1과 애너테이션 SQL 금지는 시험으로 강제 |
 | 3 | 데이터 제공처 | 제공처 중립 CSV 적재 | D009(제공처)는 Phase 0 확정. 어댑터는 제공처 결정 후 추가 |
 | 4 | 종목 식별 | `symbol` 문자열 | 티커 변경 이력(TB_SYMBOL_HISTORY)은 제공처 확정 후 instrument_id로 전환 |
 | 5 | 환율 | 고정 환율 설정값(기본 1,400) | `tb_fx_rate` 스키마만 준비. 일별 환율 적재는 후속. USD 성과는 영향 없음, KRW 환산만 근사 |
@@ -30,7 +30,7 @@
 
 | # | 항목 | 결정 | 이유 / 후속 |
 |---|---|---|---|
-| 19 | DB 접근 (집행) | MyBatis 애너테이션 매퍼 `ExecutionMapper` (#2와 통일). 세션 캐시는 `local-cache-scope: statement` | 행 잠금(FOR UPDATE) 뒤 재조회가 캐시된 이전 결과를 받지 않게. `JdbcTemplate`/`JdbcClient` 사용은 ArchUnit으로 금지 |
+| 19 | DB 접근 (집행) | MyBatis 매퍼 `ExecutionMapper` + `mapper/execution/ExecutionMapper.xml` (#2와 통일). 세션 캐시는 `local-cache-scope: statement` | 행 잠금(FOR UPDATE) 뒤 재조회가 캐시된 이전 결과를 받지 않게. `JdbcTemplate`/`JdbcClient` 사용은 ArchUnit으로 금지 |
 | 20 | PaperBroker | 프로세스 메모리 모의 브로커, client_order_id 멱등, 장애 주입(응답 유실·연결 거부·중복 전달) | 재시작 시 브로커 상태가 사라지므로 장기 PAPER 운영 전 영속화 또는 증권사 모의계좌로 교체 |
 | 21 | 전략 청산 주문 | 다음 세션 시가 MARKET 매도 (E1 근사) | 청산 계층(D025) 확정 전 임시. 보호 stop 갱신(9.8)은 후속 |
 | 22 | 계획 내용 저장 | canonical JSON을 TEXT로 저장 | JSONB는 키 순서를 바꿔 해시 재계산이 깨진다 |

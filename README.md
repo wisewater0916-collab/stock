@@ -30,7 +30,7 @@
 backend/src/main/java/com/trading/
 ├── common/       Clock, Money, Hashing, MyBatis 타입 핸들러
 ├── marketdata/   DailyBar, CorporateAction, NyseCalendar, PitDataset(MarketView), BarValidator
-│   └── persistence/  CSV 적재, manifest 서비스, MyBatis 매퍼
+│   └── persistence/  CSV 적재, manifest 서비스, 매퍼 인터페이스
 ├── analysis/     Indicators
 ├── strategy/     TradingStrategy, EntryFilter, str001/
 ├── risk/         RiskPolicy, RiskEngine, LossGuard, CostModel
