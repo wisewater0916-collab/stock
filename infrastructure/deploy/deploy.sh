@@ -13,7 +13,6 @@ APP_DIR=${APP_DIR:-/opt/stock}
 BACKUP_DIR=${BACKUP_DIR:-/var/backups/trading}/predeploy
 KEEP_BACKUPS=${KEEP_BACKUPS:-14}
 KEEP_IMAGES=${KEEP_IMAGES:-5}
-HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:8080/actuator/health}
 HEALTH_TIMEOUT=${HEALTH_TIMEOUT:-180}
 IMAGE=stock-backend
 
@@ -28,6 +27,9 @@ case "${mode:-BACKTEST}" in
   BACKTEST|PAPER) ;;
   *) log "ERROR: TRADING_MODE=$mode. 자동 배포는 BACKTEST/PAPER에서만 한다 (LIVE는 설계서 20장 별도 절차)"; exit 1 ;;
 esac
+# 호스트 포트는 .env 의 STOCK_HTTP_PORT (docker-compose.yml과 같은 기본값 8080)
+port=$(grep -E '^STOCK_HTTP_PORT=' .env | tail -1 | cut -d= -f2- | tr -d '"'"'"' ' || true)
+HEALTH_URL=${HEALTH_URL:-http://127.0.0.1:${port:-8080}/actuator/health}
 docker image inspect "$IMAGE:$SHA" >/dev/null || { log "ERROR: 이미지 $IMAGE:$SHA 가 없다"; exit 1; }
 # .env 에 필수 값(DB_PASSWORD, TRADING_SECRET_KEY 등)이 빠졌으면 여기서 멈춘다
 BACKEND_TAG=$SHA docker compose config -q

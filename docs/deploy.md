@@ -14,7 +14,9 @@ PR 머지 → ci (시험) 통과 → cd: 이미지 빌드 → GHCR에 :<커밋>,
 
 - 서버는 빌드하지 않는다. 2 vCPU / 4GB에서 Maven·npm 빌드는 운영 중인 앱·DB와 메모리를 다툰다.
 - 자동 배포는 `TRADING_MODE`가 `BACKTEST`/`PAPER`일 때만 한다. 그 밖의 값이면 deploy.sh가 멈춘다.
-- 앱(8080)·DB 포트는 외부에 열지 않는다. 접속은 SSH 터널 `ssh -L 8080:localhost:8080 root@<서버>` 후 `http://localhost:8080`.
+- 앱·DB 포트는 외부에 열지 않는다. 앱은 서버의 `127.0.0.1:${STOCK_HTTP_PORT}`(기본 8080)에만 열린다.
+  접속은 SSH 터널 `ssh -L 8081:localhost:8081 root@<서버>` 후 `http://localhost:8081` (포트 8081일 때).
+- 다른 서비스가 이미 도는 서버여도 된다: 준비 스크립트는 기존 Docker를 재시작하지 않고, 꺼진 ufw를 켜지 않는다. 8080이 이미 쓰이면 `STOCK_HTTP_PORT`를 바꾼다.
 - 비밀 값은 서버 `/opt/stock/.env`에만 있다. GitHub에는 서버 접속 정보가 없다.
 
 ## 처음 한 번: 준비 (사람이 할 일)
@@ -48,6 +50,7 @@ TRADING_SCHEDULER_ENABLED=true
 TRADING_SECRET_KEY=<openssl rand -base64 32>   # 잃어버리면 TOTP 재등록. 서버 밖에도 안전하게 보관
 TRADING_SETUP_TOKEN=<openssl rand -hex 16>     # 첫 운영자 등록 후 비워도 됨
 COOKIE_SECURE=true
+STOCK_HTTP_PORT=8081                 # 서버의 8080을 다른 서비스가 쓰고 있을 때. 비어 있으면 8080
 ```
 
 `.env`가 생기면 타이머가 다음 확인 때(5분 이내) 첫 배포를 한다. `COMPOSE_FILE` 줄 덕분에 서버에서 `cd /opt/stock && docker compose ps` 처럼 바로 쓸 수 있다.
@@ -65,11 +68,11 @@ COOKIE_SECURE=true
 ```bash
 sudo systemctl start stock-pull-deploy           # 5분 기다리지 않고 바로
 journalctl -u stock-pull-deploy -n 100 --no-pager
-curl -s localhost:8080/actuator/health           # {"status":"UP"}
+curl -s localhost:8081/actuator/health           # {"status":"UP"}  (STOCK_HTTP_PORT)
 cat /opt/stock/.deployed-commit
 ```
 
-그다음 PC에서 `ssh -L 8080:localhost:8080 root@<서버>` 후 `http://localhost:8080`에서 첫 운영자를 등록한다 (`.env`의 `TRADING_SETUP_TOKEN` 필요).
+그다음 PC에서 `ssh -L 8081:localhost:8081 root@<서버>` 후 `http://localhost:8081`에서 첫 운영자를 등록한다 (`.env`의 `TRADING_SETUP_TOKEN` 필요).
 
 ## 운영
 
