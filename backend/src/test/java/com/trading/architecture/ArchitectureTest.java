@@ -39,4 +39,16 @@ class ArchitectureTest {
                 .orShould().callMethod(java.time.LocalDate.class, "now")
                 .check(CLASSES);
     }
+
+    /** 2A.2 단일 외부 경계: 브로커 주문 전송은 Execution Gateway만 할 수 있다. */
+    @Test
+    void onlyGatewaySubmitsOrders() {
+        noClasses().that().doNotHaveFullyQualifiedName("com.trading.executiongateway.ExecutionGateway")
+                .should().callMethod(com.trading.executiongateway.BrokerClient.class, "submit",
+                        com.trading.executiongateway.BrokerClient.SubmitRequest.class)
+                .check(CLASSES);
+        noClasses().that().resideOutsideOfPackage("com.trading.executiongateway..")
+                .should().dependOnClassesThat().areAssignableTo(com.trading.executiongateway.PaperBroker.class)
+                .check(CLASSES);
+    }
 }
