@@ -26,6 +26,7 @@ class MapperXmlBindingTest {
         check(MarketDataMapper.class, "mapper/marketdata/MarketDataMapper.xml");
         check(BacktestMapper.class, "mapper/backtest/BacktestMapper.xml");
         check(ExecutionMapper.class, "mapper/execution/ExecutionMapper.xml");
+        check(com.trading.operations.persistence.OpsMapper.class, "mapper/operations/OpsMapper.xml");
     }
 
     @Test

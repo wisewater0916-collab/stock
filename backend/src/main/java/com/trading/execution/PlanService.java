@@ -45,7 +45,15 @@ public class PlanService {
     public record Plan(UUID planId, String accountId, LocalDate targetSession, int revision, String strategyVersion,
                        String policyVersion, Instant decisionAsOf, String contentHash, List<PlanItem> items, Instant expiresAt) {}
 
-    public record ReserveResult(List<UUID> intents, List<String> skipped) {}
+    /** ratcheted: E2 계좌에서 청산 신호로 보호 stop을 끌어올린 종목 (주문은 보호 갱신이 낸다). */
+    public record ReserveResult(List<UUID> intents, List<String> skipped, List<String> ratcheted) {}
+
+    /** 승인 마감: 개장 90분 전 (설계서 3장 승인 창 21:00 KST ≈ 개장 90분 전). */
+    public static final Duration APPROVAL_CUTOFF = Duration.ofMinutes(90);
+    /** 제출 마감: 개장 15분 전까지 예약·제출을 끝낸다. 그 뒤에는 늦은 자동 제출을 하지 않는다 (16.1). */
+    public static final Duration SUBMIT_CUTOFF = Duration.ofMinutes(15);
+    /** E2 끌어올리기 폭: 직전 종가 × (1 − 0.3%) (ADR 0001 #13). */
+    public static final BigDecimal E2_RATCHET_PCT = new BigDecimal("0.003");
 
     private final ExecutionMapper db;
     private final AccountService accounts;
@@ -53,9 +61,11 @@ public class PlanService {
     private final TradingCalendar calendar;
     private final TradingClock clock;
     private final ObjectMapper json;
+    private final NavService nav;
 
     public PlanService(ExecutionMapper db, AccountService accounts, PortfolioQuery portfolio, TradingCalendar calendar,
-                       TradingClock clock, ObjectMapper json) {
+                       TradingClock clock, ObjectMapper json, NavService nav) {
+        this.nav = nav;
         this.db = db;
         this.accounts = accounts;
         this.portfolio = portfolio;
@@ -71,23 +81,32 @@ public class PlanService {
         List<PlanItem> items = new ArrayList<>();
         int no = 1;
 
-        // 청산: 보유 포지션 (E1 근사: 다음 세션 시가 매도)
+        // 청산: 보유 포지션. E1은 다음 세션 시가 매도, E2는 보호 stop 끌어올리기 (9.6A).
+        // E2에서 이미 청산 신호를 받은 포지션은 보호 갱신이 매 세션 stop을 올리므로 다시 평가하지 않는다.
         List<PortfolioQuery.Position> positions = portfolio.positions(accountId);
+        boolean e2 = acct.exitTier() == AccountService.ExitTier.E2_STOP_RATCHET;
         List<HeldPosition> held = new ArrayList<>();
         for (PortfolioQuery.Position p : positions) {
+            if (e2 && p.exitRequestedSession() != null) continue;
             int sessions = p.openedSession() == null ? 0 : countSessions(p.openedSession(), view);
             held.add(new HeldPosition(p.symbol(), p.quantity(), p.openedSession(), p.avgCost(), p.stopPrice(), sessions));
         }
         for (ExitDecision x : strategy.evaluateExits(view, held)) {
             PortfolioQuery.Position p = positions.stream().filter(q -> q.symbol().equals(x.symbol())).findFirst().orElseThrow();
-            items.add(new PlanItem(no++, p.symbol(), "SELL", "STRATEGY_EXIT", p.quantity(), null, null,
+            BigDecimal ratchet = null;
+            if (e2) {
+                BigDecimal close = view.latestBar(p.symbol()).map(b -> b.close()).orElse(null);
+                if (close == null) continue; // 시세 없이 끌어올릴 가격을 정할 수 없다. 기존 보호 유지
+                ratchet = ratchetStop(close);
+            }
+            items.add(new PlanItem(no++, p.symbol(), "SELL", "STRATEGY_EXIT", p.quantity(), null, ratchet,
                     BigDecimal.ZERO, BigDecimal.ZERO, new LinkedHashMap<>(x.evidence())));
         }
 
         // 진입
         String block = acct.entryHalted() ? acct.haltReason()
                 : acct.controlState() != AccountService.ControlState.APP_CONTROL ? acct.controlState().name() : null;
-        PortfolioSnapshot snap = portfolio.snapshot(accountId, targetSession, view, risk, block);
+        PortfolioSnapshot snap = portfolio.snapshot(accountId, targetSession, view, risk, block, nav.riskMultiplier(accountId));
         Set<String> occupied = new HashSet<>(snap.occupiedSymbols());
         BigDecimal freeCash = snap.freeCash(), gross = snap.grossExposure(), openRisk = snap.openRisk(),
                 newRisk = snap.dailyNewRisk();
@@ -118,7 +137,7 @@ public class PlanService {
         // 새 revision이 생기면 이전 revision의 승인 가능성은 사라진다
         db.invalidateOpenPlans(accountId, targetSession);
         UUID planId = UUID.randomUUID();
-        Instant expires = calendar.sessionOpen(targetSession).minus(Duration.ofMinutes(30));
+        Instant expires = calendar.sessionOpen(targetSession).minus(APPROVAL_CUTOFF);
         Map<String, Object> content = new LinkedHashMap<>();
         content.put("accountId", accountId);
         content.put("targetSession", targetSession.toString());
@@ -184,11 +203,12 @@ public class PlanService {
         if (!p.get("approved_hash").equals(p.get("content_hash")) || !recomputed.equals(p.get("content_hash"))) {
             throw new IllegalStateException("approval hash does not match plan content");
         }
-        if (!clock.now().isBefore(((java.sql.Timestamp) p.get("expires_at")).toInstant())) {
-            db.setPlanStatus(planId, "EXPIRED");
-            throw new IllegalStateException("plan expired");
-        }
+        // 승인은 승인 마감 전에 끝났다. 예약·제출은 제출 마감 전까지만 (늦은 자동 제출 금지)
         LocalDate session = ((java.sql.Date) p.get("target_session")).toLocalDate();
+        if (!clock.now().isBefore(calendar.sessionOpen(session).minus(SUBMIT_CUTOFF))) {
+            db.setPlanStatus(planId, "EXPIRED");
+            throw new IllegalStateException("plan expired: submission window closed");
+        }
         if (acct.controlState() != AccountService.ControlState.APP_CONTROL) {
             throw new IllegalStateException("account is " + acct.controlState());
         }
@@ -198,6 +218,7 @@ public class PlanService {
                 .toList();
         List<UUID> intents = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
+        List<String> ratcheted = new ArrayList<>();
         Map<String, Long> held = new LinkedHashMap<>();
         portfolio.positions(accountId).forEach(x -> held.put(x.symbol(), x.quantity()));
         String block = acct.entryHalted() ? acct.haltReason() : null;
@@ -208,7 +229,7 @@ public class PlanService {
                     riskCheck(planId, it.itemNo(), false, List.of("ENTRY_BLOCKED:" + block), Map.of(), risk);
                     continue;
                 }
-                PortfolioSnapshot snap = portfolio.snapshot(accountId, session, view, risk, null);
+                PortfolioSnapshot snap = portfolio.snapshot(accountId, session, view, risk, null, nav.riskMultiplier(accountId));
                 EntryCandidate c = new EntryCandidate("PLAN", it.symbol(), it.limitPrice(), it.limitPrice(), it.stopPrice(),
                         view.latestBar(it.symbol()).map(b -> b.close()).orElse(it.limitPrice()),
                         BigDecimal.valueOf(Long.MAX_VALUE), 0, BigDecimal.ZERO, new java.util.TreeMap<>());
@@ -218,20 +239,34 @@ public class PlanService {
                     skipped.add(it.symbol() + ":REJECTED_RISK:" + d.reasons() + ":" + d.quantity());
                     continue;
                 }
-                intents.add(createIntent(accountId, planId, it, session, "LIMIT", it.limitPrice(), null, it.stopPrice(),
-                        it.reservedCash(), it.reservedRisk(), it.quantity()));
+                intents.add(createIntent(accountId, "PLAN_ITEM", planId + "#" + it.itemNo(), it.intentRole(), it.symbol(),
+                        it.side(), session, "LIMIT", it.limitPrice(), null, it.stopPrice(), it.reservedCash(),
+                        it.reservedRisk(), it.quantity()));
+            } else if (it.stopPrice() != null) {
+                // E2: 주문을 내지 않고 보호 stop을 끌어올린다. 실제 매도 주문은 보호 갱신이 하나만 낸다
+                if (held.getOrDefault(it.symbol(), 0L) <= 0) {
+                    skipped.add(it.symbol() + ":NO_POSITION");
+                    continue;
+                }
+                db.markExitRequested(accountId, it.symbol(), session, it.stopPrice());
+                ratcheted.add(it.symbol());
             } else {
                 long available = held.getOrDefault(it.symbol(), 0L) - reservedSellQty(accountId, it.symbol());
                 if (available < it.quantity()) {
                     skipped.add(it.symbol() + ":SELL_QTY_UNAVAILABLE");
                     continue;
                 }
-                intents.add(createIntent(accountId, planId, it, session, "MARKET", null, null, null,
-                        BigDecimal.ZERO, BigDecimal.ZERO, it.quantity()));
+                intents.add(createIntent(accountId, "PLAN_ITEM", planId + "#" + it.itemNo(), it.intentRole(), it.symbol(),
+                        it.side(), session, "MARKET", null, null, null, BigDecimal.ZERO, BigDecimal.ZERO, it.quantity()));
             }
         }
         db.setPlanStatus(planId, "RESERVED");
-        return new ReserveResult(intents, skipped);
+        return new ReserveResult(intents, skipped, ratcheted);
+    }
+
+    /** 해당 세션의 승인된 최신 계획 (없으면 null). */
+    public UUID approvedPlanId(String accountId, LocalDate session) {
+        return db.approvedPlanFor(accountId, session);
     }
 
     /** 미종료 매도 intent가 잡고 있는 수량 (이중 매도 방지, 9.4). */
@@ -239,18 +274,23 @@ public class PlanService {
         return db.openSellQuantity(accountId, symbol);
     }
 
-    UUID createIntent(String accountId, Object sourceId, PlanItem it, LocalDate session, String orderType,
-                      BigDecimal limit, BigDecimal stop, BigDecimal protectiveStop, BigDecimal resCash, BigDecimal resRisk,
-                      long qty) {
+    /** 예약 + Order Intent + 주문 + Outbox. 호출자가 계좌를 잠근 트랜잭션 안에서 부른다. */
+    UUID createIntent(String accountId, String sourceType, String sourceId, String role, String symbol, String side,
+                      LocalDate session, String orderType, BigDecimal limit, BigDecimal stop, BigDecimal protectiveStop,
+                      BigDecimal resCash, BigDecimal resRisk, long qty) {
         UUID intentId = UUID.randomUUID();
         String clientOrderId = accountId + "-" + intentId; // 시도 번호를 넣지 않는다 (10.1)
-        int n = db.insertIntent(intentId, accountId, "PLAN_ITEM", sourceId + "#" + it.itemNo(), it.intentRole(), it.symbol(),
-                it.side(), orderType, qty, limit, stop, protectiveStop, session, clientOrderId);
-        if (n == 0) throw new IllegalStateException("duplicate intent for " + sourceId + "#" + it.itemNo());
-        db.insertReservation(intentId, accountId, resCash, resRisk, qty, it.symbol(), session);
+        int n = db.insertIntent(intentId, accountId, sourceType, sourceId, role, symbol, side, orderType, qty, limit, stop,
+                protectiveStop, session, clientOrderId);
+        if (n == 0) throw new IllegalStateException("duplicate intent for " + sourceType + ":" + sourceId);
+        db.insertReservation(intentId, accountId, resCash, resRisk, qty, symbol, session);
         db.insertOrder(intentId, accountId, OrderState.INTENT_COMMITTED.requireTransition(OrderState.DISPATCH_READY).name(), qty);
         db.insertOutbox(intentId);
         return intentId;
+    }
+
+    static BigDecimal ratchetStop(BigDecimal lastClose) {
+        return com.trading.common.Money.tickDown(lastClose.multiply(BigDecimal.ONE.subtract(E2_RATCHET_PCT)));
     }
 
     private void riskCheck(UUID planId, int itemNo, boolean passed, List<String> reasons, Map<String, String> inputs, RiskEngine risk) {

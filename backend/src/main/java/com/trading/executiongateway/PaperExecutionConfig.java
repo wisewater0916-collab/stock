@@ -1,6 +1,9 @@
 package com.trading.executiongateway;
 
+import com.trading.common.TradingClock;
 import com.trading.execution.AccountService;
+import com.trading.marketdata.TradingCalendar;
+import com.trading.marketdata.persistence.MarketDataMapper;
 import com.trading.execution.persistence.ExecutionMapper;
 import com.trading.risk.CostModel;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,7 +25,7 @@ import java.util.UUID;
 public class PaperExecutionConfig {
 
     @Bean
-    public PaperBroker paperBroker(@Value("${trading.paper.initial-cash-usd:7142.857143}") BigDecimal initialCash) {
+    public PaperBroker paperBroker(@Value("${trading.ops.initial-cash-usd:7142.857143}") BigDecimal initialCash) {
         return new PaperBroker(initialCash, CostModel.defaults());
     }
 
@@ -30,5 +33,11 @@ public class PaperExecutionConfig {
     public ExecutionGateway executionGateway(ExecutionMapper db, TransactionTemplate tx, AccountService accounts, PaperBroker broker) {
         return new ExecutionGateway(db, tx, accounts, broker, "paper-gw-" + UUID.randomUUID().toString().substring(0, 8),
                 Duration.ofMinutes(5));
+    }
+
+    @Bean
+    public PaperSessionRunner paperSessionRunner(PaperBroker broker, MarketDataMapper marketData, TradingCalendar calendar,
+                                                 TradingClock clock, @Value("${trading.ops.provider:csv}") String provider) {
+        return new PaperSessionRunner(broker, marketData, calendar, clock, provider);
     }
 }

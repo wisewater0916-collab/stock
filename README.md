@@ -9,7 +9,7 @@
 ## 현재 구현 범위
 
 설계서 18장 기준 Phase 1(기반 + 시점 데이터)과 Phase 2(백테스트 + 전략)의 핵심을 먼저 만들었다.
-그 위에 PAPER 집행 경로(Phase 3 핵심)와 17A 첫 필수 장애 시험을 올렸다. 일일 스케줄러·승인 화면·보호 주문 갱신은 다음 단계다.
+그 위에 PAPER 집행 경로(Phase 3 핵심)와 17A 첫 필수 장애 시험, 일일 운영(보호 주문 갱신·손실 한도·스케줄러)을 올렸다. 로그인(비밀번호+TOTP)과 승인 화면은 다음 단계다.
 
 | 영역 | 내용 | 설계서 |
 |---|---|---|
@@ -22,6 +22,7 @@
 | 백테스트 | 장전 DAY 지정가 체결 모델(BASE/CONSERVATIVE), 같은 봉 손절 보수 처리, E1/E2 청산 계층, T+1 결제, SPY 벤치마크, 11.3 지표, 결정론 이벤트 해시 | 8A.1, 9.6A, 11장 |
 | 저장 | Flyway 스키마, revision·원본·감사 테이블 추가 전용 트리거, CSV 적재, manifest 생성·재현 검증, 백테스트 결과 저장 | 13장 |
 | PAPER 집행 | 계좌 권한 상태(APP/HANDOVER/MANUAL/RETURNING), 계획 revision·canonical 해시·승인, 리스크 재검증 + 예약 + Order Intent + Outbox 단일 트랜잭션, 단일 Execution Gateway(계좌 lease, 전송 전 DISPATCHING 커밋, 불명확하면 UNRESOLVED·재전송 금지), PaperBroker(장애 주입), Broker Inbox 중복 제거, 현금 원장·포지션, 대사 | 2A, 10, 10B |
+| PAPER 일일 운영 | 마감 작업(세션 체결 → 동기화 → 대사 → NAV·손실 한도 → 다음 세션 계획), 개장 전 작업(승인 계획 예약 → 보호 STOP 갱신 → 제출 → coverage), E1/E2 청산 계층, 정지 사유 여러 개 관리, Quartz JDBC 스케줄러와 작업 단계 기록 | 3장, 9.2, 9.7, 9.8, 16장 |
 | 운영 | Docker Compose(2 vCPU/4GB 메모리 상한), WAL 아카이브, base backup 스크립트, GitHub Actions CI | 4장, 16장 |
 
 ## 구조
@@ -37,7 +38,8 @@ backend/src/main/java/com/trading/
 ├── backtest/     BacktestEngine, PerformanceCalculator
 │   └── persistence/  BacktestService, 매퍼 인터페이스
 ├── execution/    계좌·계획·승인·Inbox·대사 (persistence/ExecutionMapper)
-├── executiongateway/  단일 Execution Gateway, PaperBroker
+├── executiongateway/  단일 Execution Gateway, PaperBroker, PaperSessionRunner
+├── operations/   일일 운영 작업(DailyOperationsService), 작업 실행 기록, Quartz 배선
 └── api/          REST (데이터 적재, manifest, 백테스트)
 
 backend/src/main/resources/mapper/   MyBatis SQL (XML). namespace = 매퍼 인터페이스, statement id = 메서드 이름
@@ -82,6 +84,26 @@ curl -H 'Content-Type: application/json' localhost:8080/api/backtests \
   -d '{"manifestId":"<id>","start":"2016-01-04","end":"2024-12-31","exitTier":"E1_NEXT_OPEN","fillModel":"BASE"}'
 curl -s localhost:8080/api/backtests/<runId>
 ```
+
+### PAPER 일일 운영
+
+```bash
+# .env 에 TRADING_MODE=PAPER, TRADING_SCHEDULER_ENABLED=true 를 넣고 다시 띄운다
+docker compose up -d --build
+```
+
+매일 할 일은 일봉 CSV 적재(마감 2시간 뒤부터)와 계획 승인뿐이다. 나머지는 스케줄러가 뉴욕 캘린더에 맞춰 돈다.
+
+```bash
+curl -s localhost:8080/api/paper/status          # 계좌·정지 사유·보유·NAV·작업 기록
+curl -s localhost:8080/api/paper/plans           # 최근 계획 (content_hash 포함)
+curl -s localhost:8080/api/paper/plans/<planId>/items
+curl -H 'Content-Type: application/json' localhost:8080/api/paper/plans/<planId>/approve \
+  -d '{"contentHash":"<화면에 보인 해시>","approver":"hs"}'
+curl -s localhost:8080/api/paper/orders
+```
+
+승인 마감은 개장 90분 전, 제출은 개장 60분 전부터 15분 전까지다. 그 창을 놓치면 그날은 제출하지 않는다.
 
 ## 시험
 

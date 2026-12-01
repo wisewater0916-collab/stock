@@ -19,7 +19,9 @@ import java.util.Set;
 @Component
 public class PortfolioQuery {
 
-    public record Position(String symbol, long quantity, BigDecimal avgCost, BigDecimal stopPrice, LocalDate openedSession) {}
+    /** exitRequestedSession: E2 계좌에서 청산 신호를 받은 세션 (null = 보유 유지). */
+    public record Position(String symbol, long quantity, BigDecimal avgCost, BigDecimal stopPrice, LocalDate openedSession,
+                           LocalDate exitRequestedSession) {}
 
     private final ExecutionMapper db;
 
@@ -36,7 +38,7 @@ public class PortfolioQuery {
     }
 
     public PortfolioSnapshot snapshot(String accountId, LocalDate targetSession, MarketView view, RiskEngine risk,
-                                      String entryBlockReason) {
+                                      String entryBlockReason, BigDecimal riskMultiplier) {
         BigDecimal cash = cash(accountId);
         BigDecimal holdings = BigDecimal.ZERO, openRisk = BigDecimal.ZERO;
         Set<String> occupied = new HashSet<>();
@@ -58,6 +60,6 @@ public class PortfolioQuery {
         int orders = db.intentCount(accountId, targetSession);
         BigDecimal equity = cash.add(holdings);
         return new PortfolioSnapshot(equity, cash.subtract(reservedCash), holdings.add(reservedCash), openRisk,
-                occupied.size(), dailyNewRisk, orders, Set.copyOf(occupied), BigDecimal.ONE, entryBlockReason);
+                occupied.size(), dailyNewRisk, orders, Set.copyOf(occupied), riskMultiplier, entryBlockReason);
     }
 }

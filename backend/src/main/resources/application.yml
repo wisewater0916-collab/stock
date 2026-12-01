@@ -9,6 +9,16 @@ spring:
       maximum-pool-size: 5
   flyway:
     enabled: true
+  quartz:
+    # 스키마는 Flyway V3가 만든다. 스케줄러는 PAPER 운영에서만 켠다
+    job-store-type: jdbc
+    jdbc:
+      initialize-schema: never
+    auto-startup: ${TRADING_SCHEDULER_ENABLED:false}
+    overwrite-existing-jobs: true
+    properties:
+      org.quartz.jobStore.driverDelegateClass: org.quartz.impl.jdbcjobstore.PostgreSQLDelegate
+      org.quartz.threadPool.threadCount: 2
   jpa:
     # 스키마는 Flyway가 소유한다. JPA는 엔티티가 스키마와 맞는지만 확인한다 (ADR 0001 #26)
     hibernate:
@@ -49,3 +59,12 @@ trading:
     usd-krw-constant: ${FX_USD_KRW:1400}
   data:
     assumed-availability-lag: PT2H
+  ops:
+    account-id: ${PAPER_ACCOUNT_ID:PAPER-1}
+    initial-cash-usd: ${PAPER_INITIAL_CASH_USD:7142.857143}
+    provider: ${DATA_PROVIDER:csv}
+    universe: ${UNIVERSE:SP500}
+    extra-symbols: [SPY]
+    lookback-days: 420
+    pre-open-lead-minutes: 60
+    scheduler-enabled: ${TRADING_SCHEDULER_ENABLED:false}
