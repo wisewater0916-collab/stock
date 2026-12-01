@@ -40,6 +40,9 @@ services:
       TRADING_SECRET_KEY: ${TRADING_SECRET_KEY:?set TRADING_SECRET_KEY in .env (openssl rand -base64 32)}
       TRADING_SETUP_TOKEN: ${TRADING_SETUP_TOKEN:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      # 일봉 제공처 (D009: EODHD). 키가 비어 있으면 자동 수집은 꺼지고 CSV 수동 적재만 된다
+      DATA_PROVIDER: ${DATA_PROVIDER:-eodhd}
+      EODHD_API_KEY: ${EODHD_API_KEY:-}
     # 로그인이 있어도 호스트의 127.0.0.1에만 공개한다. 외부는 SSH 터널(http://localhost:<포트>) 또는 TLS 역방향 프록시로 (ADR 0001 #34)
     # 호스트 포트는 .env 의 STOCK_HTTP_PORT (기본 8080). 같은 서버에 8080을 쓰는 서비스가 있으면 바꾼다
     ports:

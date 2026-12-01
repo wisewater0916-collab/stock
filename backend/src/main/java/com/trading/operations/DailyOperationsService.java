@@ -12,6 +12,7 @@ import com.trading.executiongateway.ExecutionGateway;
 import com.trading.executiongateway.PaperSessionRunner;
 import com.trading.marketdata.MarketView;
 import com.trading.marketdata.TradingCalendar;
+import com.trading.marketdata.feed.SessionDataFeed;
 import com.trading.marketdata.persistence.ManifestRow;
 import com.trading.marketdata.persistence.ManifestService;
 import com.trading.risk.CostModel;
@@ -66,6 +67,7 @@ public class DailyOperationsService {
     private final Duration dataLag;
     private final String fxSource;
     private final TradingStrategy strategy;
+    private final SessionDataFeed dataFeed;
     private final RiskEngine risk = new RiskEngine(RiskPolicy.defaults(), CostModel.defaults());
 
     public DailyOperationsService(OpsProperties props, TradingClock clock, TradingCalendar calendar, JobRunService jobs,
@@ -74,6 +76,18 @@ public class DailyOperationsService {
                                   ManifestService manifests, ExecutionGateway gateway,
                                   PaperSessionRunner paperSession, Duration dataLag, String fxSource,
                                   TradingStrategy strategy) {
+        this(props, clock, calendar, jobs, accounts, portfolio, plans, protection, nav, recon, manifests, gateway,
+                paperSession, dataLag, fxSource, strategy, null);
+    }
+
+    /** @param dataFeed 제공처 자동 수집기 (없으면 일봉은 CSV로 수동 적재해야 한다) */
+    public DailyOperationsService(OpsProperties props, TradingClock clock, TradingCalendar calendar, JobRunService jobs,
+                                  AccountService accounts, PortfolioQuery portfolio, PlanService plans,
+                                  ProtectionService protection, NavService nav, ReconciliationService recon,
+                                  ManifestService manifests, ExecutionGateway gateway,
+                                  PaperSessionRunner paperSession, Duration dataLag, String fxSource,
+                                  TradingStrategy strategy, SessionDataFeed dataFeed) {
+        this.dataFeed = dataFeed;
         this.strategy = strategy;
         this.fxSource = fxSource;
         this.props = props;
@@ -134,6 +148,28 @@ public class DailyOperationsService {
     }
 
     void postClose(String account, LocalDate session, JobRunService.Steps steps) throws Exception {
+        if (dataFeed != null) {
+            steps.step("market-data", () -> {
+                Set<String> required = new TreeSet<>(props.extraSymbols());
+                portfolio.positions(account).forEach(p -> required.add(p.symbol()));
+                try {
+                    SessionDataFeed.SyncResult r = dataFeed.syncSession(session, props.universe(), required);
+                    Map<String, Object> m = new LinkedHashMap<>();
+                    m.put("provider", dataFeed.provider());
+                    m.put("requested", r.requested());
+                    m.put("received", r.received());
+                    m.put("inserted", r.barsInserted());
+                    m.put("unchanged", r.barsUnchanged());
+                    m.put("rejected", r.barsRejected());
+                    m.put("actions", r.actionsInserted());
+                    m.put("missing", r.missing().size() > 20 ? r.missing().subList(0, 20) : r.missing());
+                    m.put("corrections", r.correctionsInserted());
+                    return m;
+                } catch (SessionDataFeed.NotReadyException e) {
+                    throw new JobRunService.DataNotReadyException(e.getMessage());
+                }
+            });
+        }
         if (paperSession != null) {
             steps.step("paper-session", () -> {
                 try {

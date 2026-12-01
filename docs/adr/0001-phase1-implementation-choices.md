@@ -65,3 +65,20 @@
 | 36 | 승인 nonce | 승인 전에 TOTP 재인증으로 nonce 발급(32바이트 난수, SHA-256만 저장, 5분, 1회용, 사용자·계획 revision·내용 해시에 묶임). 승인 트랜잭션 안에서 조건부 UPDATE로 소비. 승인자는 세션 사용자 | 14장. 정지 해제·전체 세션 폐기도 TOTP 재확인 |
 | 37 | 세션 | 서버 세션(쿠키 `TRADING_SESSION`, HttpOnly·Secure·SameSite=Strict), 로그인 완료 시 세션 ID 교체, 유휴 30분·절대 12시간, 사용자별 `sessions_valid_after` 이전 세션 무효. CSRF는 XSRF-TOKEN 쿠키 → X-XSRF-TOKEN 헤더 | 단일 인스턴스라 세션 저장소를 따로 두지 않는다 |
 | 38 | 화면 | Vue 3 + TypeScript + Vite, 해시 라우팅, 상태 관리 라이브러리 없음, NAV 차트 Lightweight Charts. 빌드 결과를 백엔드 static으로 같은 출처 제공, CSP `default-src 'self'` | 화면에서 풀 수 있는 정지는 EXTERNAL_ORDER·DRAWDOWN_HALT·PRE_OPEN_MISSED만 (나머지는 원인 해소 시 자동) |
+
+## 일봉 자동 수집 (D009 EODHD, 2026-12-01 사용자 결정)
+
+| # | 항목 | 결정 | 이유 / 후속 |
+|---|---|---|---|
+| 39 | 제공처 | EODHD EOD Historical (월 $19.99, 연납 $199). 키는 서버 `.env`의 `EODHD_API_KEY`, 제공처 이름 `eodhd`(`DATA_PROVIDER` 기본값) | 예산 안에서 30년+ 이력·상장폐지 종목·원가격 OHLC·분할/배당·하루치 일괄 API를 모두 충족. Tiingo Power($30)는 예산 초과·상장폐지 지원 불명확, Massive 무료는 2년 이력뿐 |
+| 40 | 저장 형태 | OHLC는 EODHD 원가격 그대로. EODHD volume은 분할 반영값이라 **알려진 분할 비율로 나눠 원 거래량**으로 저장. 배당은 `unadjustedValue`(분할 미반영 원 금액) 우선. 조정 계열은 기존대로 `AdjustedSeries`가 시점에 알려진 기업행위로 만든다 | 원가격 + 기업행위 revision 모델(5.1) 유지. adjusted_close는 미래 배당이 섞이므로 쓰지 않는다 |
+| 41 | 운영 수집 | PAPER 마감 작업의 첫 단계 `market-data`: 그날 분할·배당(거래소 전체) → 그 세션 일봉(그 세션 편입 종목 + SPY + 보유 종목, 일괄 API 1회) → 직전 5세션 재확인. 필수 종목이 빠지거나 받은 비율 < 90%면 WAITING_DATA로 기다린다(재시도 횟수에 세지 않음). available_at = 최초 수신 시각(FIRST_SEEN) | EODHD는 마감 후 약 15분 안에 갱신하고 마감 작업은 마감 + 2시간에 돈다. 요청 비용은 하루 약 600×6 콜 (한도 10만) |
+| 42 | 정정 | EODHD는 정정 시 덮어쓰고 이력을 주지 않는다. 매일 직전 5세션을 다시 받아 값이 바뀐 봉만 새 revision(FIRST_SEEN)으로 쌓는다. 받은 원본은 모두 `tb_raw_payload`에 해시로 보관 | 5.1 revision 원칙. 6세션 이상 지난 정정은 백필을 다시 돌려야 잡힌다 |
+| 43 | 백필 | `POST /api/data/feed/backfill` (유니버스에 한 번이라도 속했던 종목 전부 + 지정 종목, 기본 2005-01-03부터). 종목마다 분할·배당 이력 → 기간 일봉을 받아 RESEARCH_BACKFILL(마감 + 2시간, ASSUMED_LAG)로 적재. 분할·배당은 배당락일(첫 거래일) 개장에 알려졌다고 본다. 백그라운드 스레드 하나, 다시 돌려도 같은 원본은 건너뛴다 | 실제 발표는 더 이르므로 미래 정보가 섞이지 않는 보수적 가정. 진행 상황은 메모리(`GET /api/data/feed/backfill`), 결과는 감사 로그 |
+| 44 | 기업행위 중복 | 같은 (종목, 기준일, 유형)의 최신 revision과 값이 같으면 새 revision을 만들지 않는다 (CSV 적재 포함) | 매일 같은 분할·배당을 다시 받으므로 |
+| 45 | 티커 표기 | 내부는 점 표기(BRK.B), EODHD는 BRK-B.US | |
+
+**알려진 한계 (후속):**
+- **시점별 S&P 500 구성(유니버스)은 EODHD EOD 플랜에 없다.** 유니버스가 비어 있으면 SPY만 수집되고 계획에 후보가 나오지 않는다. 구성 이력 출처를 정해 `tb_universe_membership`에 넣어야 한다 (현재 구성만 쓰면 생존 편향).
+- 분할이 계획(전날 저녁)과 체결(다음 날 개장) 사이에 일어나면 원가격 지정가가 분할 전 기준이다. 예정 분할 확인(개장 전 점검)은 후속.
+- EODHD는 이름이 바뀐 종목의 이력을 새 티커로 옮긴다. 예전 티커는 빈 결과가 나올 수 있다 (백필 실패 목록에 남음).

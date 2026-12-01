@@ -51,6 +51,7 @@ TRADING_SECRET_KEY=<openssl rand -base64 32>   # 잃어버리면 TOTP 재등록.
 TRADING_SETUP_TOKEN=<openssl rand -hex 16>     # 첫 운영자 등록 후 비워도 됨
 COOKIE_SECURE=true
 STOCK_HTTP_PORT=8081                 # 서버의 8080을 다른 서비스가 쓰고 있을 때. 비어 있으면 8080
+EODHD_API_KEY=<EODHD API 토큰>        # 일봉 자동 수집 (D009). 비어 있으면 수집이 꺼진다
 ```
 
 `.env`가 생기면 타이머가 다음 확인 때(5분 이내) 첫 배포를 한다. `COMPOSE_FILE` 줄 덕분에 서버에서 `cd /opt/stock && docker compose ps` 처럼 바로 쓸 수 있다.
@@ -93,3 +94,37 @@ cat /opt/stock/.deployed-commit
 (Flyway는 미래 버전을 무시), 스키마가 호환되지 않으면 위 DB 되돌리기를 쓴다.
 
 백업은 같은 서버 디스크에만 있다. 그때까지는 Vultr Automatic Backups가 대신하고, 오프사이트 복사(`BACKUP_REMOTE`, 예: Vultr Object Storage)는 다음 단계다.
+
+## 일봉 데이터 (EODHD, D009)
+
+### 키 넣기
+
+1. [eodhd.com](https://eodhd.com/pricing)에서 **EOD Historical (All-World)** 개인 플랜 결제 (월 $19.99, 연 $199).
+2. 대시보드의 API 토큰을 서버 `/opt/stock/.env`에 `EODHD_API_KEY=...`로 넣는다. 저장소·채팅에는 넣지 않는다.
+3. 적용: `cd /opt/stock && docker compose up -d backend` (다음 배포 때도 적용된다). 로그에 `automatic daily bar ingestion ON (provider eodhd)`가 보이면 켜진 것.
+
+키가 있으면 PAPER 마감 작업(뉴욕 마감 + 2시간, 한국 시각 아침 7~8시)이 첫 단계로 그 세션 일봉·분할·배당을 받는다.
+아직 공개 전이면 `WAITING_DATA`로 5분마다 다시 시도한다.
+
+### 과거 데이터 백필 (한 번)
+
+PC에서 SSH 터널을 연 상태로:
+
+```bash
+source scripts/api.sh && API_BASE=http://localhost:8081 api_login
+# 유니버스 종목 전부 (유니버스를 먼저 적재해야 한다) + SPY, 2005-01-03부터 마지막 마감 세션까지
+api -H 'Content-Type: application/json' -d '{"universe":"SP500","symbols":["SPY"]}' /api/data/feed/backfill
+# 진행 확인
+api /api/data/feed/backfill
+```
+
+`from`/`to`(YYYY-MM-DD)로 기간을 바꿀 수 있다. 종목 500개 기준 약 1,500콜, 수십 분. 중간에 멈춰도 다시 돌리면 받은 원본은 건너뛴다.
+
+### 수동 재수집
+
+자동 수집이 dead-letter가 됐거나 확인하고 싶을 때: `api -X POST '/api/data/feed/sync?session=2026-12-01'`
+(아직 공개 전이면 409).
+
+### 확인 포인트
+
+- 분할 종목의 원가격이 맞는지 한 번 확인한다. 예: NVDA 2024-06-07 종가가 약 1208.88(분할 전 원가격)로 저장돼야 한다.
