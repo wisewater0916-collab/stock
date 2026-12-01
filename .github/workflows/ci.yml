@@ -41,3 +41,23 @@ jobs:
           TEST_DB_USER: trading
           TEST_DB_PASSWORD: trading
         run: mvn -B verify
+
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (SHA-256 repository)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}"
+          git fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Type check and build
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build

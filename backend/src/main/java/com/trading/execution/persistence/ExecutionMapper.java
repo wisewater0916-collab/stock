@@ -93,6 +93,16 @@ public interface ExecutionMapper {
     void insertApproval(@Param("approvalId") UUID approvalId, @Param("planId") UUID planId, @Param("hash") String hash,
                         @Param("approver") String approver);
 
+    /** 승인 nonce 발급 (원문이 아니라 SHA-256만 저장). */
+    void insertApprovalNonce(@Param("nonceHash") String nonceHash, @Param("username") String username,
+                             @Param("planId") UUID planId, @Param("contentHash") String contentHash,
+                             @Param("issuedAt") java.sql.Timestamp issuedAt, @Param("expiresAt") java.sql.Timestamp expiresAt);
+
+    /** nonce 소비: 사용자·계획·해시가 모두 맞고 미만료·미사용일 때만 1을 돌려준다. */
+    int consumeApprovalNonce(@Param("nonceHash") String nonceHash, @Param("username") String username,
+                             @Param("planId") UUID planId, @Param("contentHash") String contentHash,
+                             @Param("now") java.sql.Timestamp now);
+
     List<PlanItemRow> planItems(UUID id);
 
     void insertRiskCheck(@Param("planId") UUID planId, @Param("itemNo") int itemNo, @Param("passed") boolean passed,

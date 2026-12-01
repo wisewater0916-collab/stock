@@ -20,7 +20,9 @@ services:
     restart: unless-stopped
 
   backend:
-    build: ./backend
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
     depends_on:
       db:
         condition: service_healthy
@@ -32,7 +34,10 @@ services:
       TRADING_MODE: ${TRADING_MODE:-BACKTEST}
       TRADING_SCHEDULER_ENABLED: ${TRADING_SCHEDULER_ENABLED:-false}
       GIT_COMMIT: ${GIT_COMMIT:-dev}
-    # 인증 구현 전까지 호스트의 127.0.0.1에만 공개한다 (외부는 SSH 터널로 접근)
+      TRADING_SECRET_KEY: ${TRADING_SECRET_KEY:?set TRADING_SECRET_KEY in .env (openssl rand -base64 32)}
+      TRADING_SETUP_TOKEN: ${TRADING_SETUP_TOKEN:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+    # 로그인이 있어도 호스트의 127.0.0.1에만 공개한다. 외부는 SSH 터널(http://localhost:8080) 또는 TLS 역방향 프록시로 (ADR 0001 #34)
     ports:
       - "127.0.0.1:8080:8080"
     mem_limit: 1536m
