@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 서버에서 실행하는 배포 스크립트 (GitHub Actions cd.yml이 SSH로 호출한다. 손으로 실행해도 된다).
+# 서버에서 실행하는 배포 스크립트 (pull-deploy.sh가 호출한다. 손으로 실행해도 된다).
 #
 #   infrastructure/deploy/deploy.sh <커밋 SHA>
 #
@@ -71,18 +71,16 @@ wait_healthy() {
   return 1
 }
 
-switch_to "$SHA"
-log "헬스 체크 대기 (최대 ${HEALTH_TIMEOUT}s): $HEALTH_URL"
-if wait_healthy; then
+log "교체 후 헬스 체크 (최대 ${HEALTH_TIMEOUT}s): $HEALTH_URL"
+if switch_to "$SHA" && wait_healthy; then
   echo "$SHA" > .deployed-commit
   log "성공: $SHA"
 else
-  log "ERROR: 헬스 체크 실패. 최근 로그:"
+  log "ERROR: 기동 또는 헬스 체크 실패. 최근 로그:"
   docker compose logs --tail=80 backend || true
   if [[ -n "$prev_sha" ]] && docker image inspect "$IMAGE:$prev_sha" >/dev/null 2>&1; then
     log "직전 이미지 $prev_sha 로 되돌린다"
-    switch_to "$prev_sha"
-    wait_healthy && log "되돌림 완료 ($prev_sha 가동 중)" || log "ERROR: 되돌린 이미지도 헬스 체크 실패"
+    switch_to "$prev_sha" && wait_healthy && log "되돌림 완료 ($prev_sha 가동 중)" || log "ERROR: 되돌린 이미지도 헬스 체크 실패"
   fi
   if [[ -n "$backup_file" ]]; then
     log "새 버전이 DB 마이그레이션을 이미 적용했을 수 있다. 필요하면 백업으로 복원: infrastructure/deploy/restore-db.sh $backup_file"

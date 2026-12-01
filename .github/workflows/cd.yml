@@ -1,9 +1,9 @@
 name: cd
 
-# main에 머지된 커밋이 CI(ci.yml)를 통과하면 서버에 배포한다. 수동 실행(workflow_dispatch)도 된다.
-# 서버는 빌드하지 않는다: 여기서 이미지를 빌드해 SSH로 넘기고(docker save | docker load),
-# 서버의 infrastructure/deploy/deploy.sh 가 DB 백업 → 교체 → 헬스 체크 → 실패 시 되돌림을 한다.
-# 준비 절차: docs/deploy.md. 저장소 변수 DEPLOY_ENABLED=true 를 두기 전에는 아무것도 하지 않는다.
+# main에 머지된 커밋이 CI(ci.yml)를 통과하면 백엔드 이미지를 빌드해 GHCR에 올린다. 수동 실행도 된다.
+# 서버에는 접속하지 않는다: 서버의 systemd 타이머(infrastructure/deploy/pull-deploy.sh)가 5분마다
+# ghcr.io/<owner>/stock-backend:main 을 확인하고, 커밋이 바뀌었으면 deploy.sh로 배포한다.
+# 그래서 서버 방화벽은 SSH를 내 IP로만 열어 둔 채로 둘 수 있다. 절차: docs/deploy.md
 
 on:
   workflow_run:
@@ -13,25 +13,23 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-production
+  group: publish-image
   cancel-in-progress: false
 
 permissions:
   contents: read
+  packages: write
 
 jobs:
-  deploy:
+  publish:
     if: >-
-      vars.DEPLOY_ENABLED == 'true' &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'))
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
     runs-on: ubuntu-latest
-    # Settings → Environments → production 에 "Required reviewers"를 걸면 배포마다 승인 버튼이 생긴다
-    environment: production
     timeout-minutes: 30
     env:
       SHA: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
-      APP_DIR: ${{ vars.DEPLOY_APP_DIR || '/opt/stock' }}
+      IMAGE: ghcr.io/${{ github.repository_owner }}/stock-backend
     steps:
       # 이 저장소는 SHA-256 git 객체 형식이라 actions/checkout(SHA-1 전제)이 ref를 찾지 못한다
       - name: Checkout (SHA-256 repository)
@@ -44,51 +42,21 @@ jobs:
           git checkout -q FETCH_HEAD
 
       - name: Build backend image
+        # 서버의 pull-deploy.sh는 revision 라벨로 어떤 커밋인지 안다
+        run: |
+          IMAGE=$(echo "$IMAGE" | tr '[:upper:]' '[:lower:]')
+          echo "IMAGE=$IMAGE" >> "$GITHUB_ENV"
+          docker build -f backend/Dockerfile \
+            --label "org.opencontainers.image.revision=$SHA" \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
+            -t "$IMAGE:$SHA" -t "$IMAGE:main" .
+
+      - name: Push to GHCR
         env:
-          # docker-compose.yml 의 필수 변수 검사(:?)를 통과시키기 위한 빌드 전용 더미 값. 이미지에는 들어가지 않는다
-          DB_PASSWORD: build-only
-          TRADING_SECRET_KEY: build-only
-          BACKEND_TAG: ${{ env.SHA }}
+          TOKEN: ${{ github.token }}
         run: |
-          docker compose -f docker-compose.yml -f docker-compose.prod.yml build backend
-          docker image ls stock-backend
-
-      - name: Set up SSH
-        env:
-          SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
-          KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
-          HOST: ${{ secrets.DEPLOY_HOST }}
-          USER: ${{ secrets.DEPLOY_USER }}
-          PORT: ${{ secrets.DEPLOY_PORT || '22' }}
-        run: |
-          test -n "$SSH_KEY" && test -n "$KNOWN_HOSTS" && test -n "$HOST" && test -n "$USER" \
-            || { echo "::error::DEPLOY_SSH_KEY / DEPLOY_KNOWN_HOSTS / DEPLOY_HOST / DEPLOY_USER 시크릿을 설정하세요 (docs/deploy.md)"; exit 1; }
-          install -m 700 -d ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key && chmod 600 ~/.ssh/deploy_key
-          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
-          cat > ~/.ssh/config <<CFG
-          Host server
-            HostName $HOST
-            User $USER
-            Port $PORT
-            IdentityFile ~/.ssh/deploy_key
-            IdentitiesOnly yes
-            StrictHostKeyChecking yes
-            ServerAliveInterval 30
-          CFG
-          ssh server 'docker version --format "server docker {{.Server.Version}}"'
-
-      - name: Upload compose files and scripts
-        run: |
-          tar -czf - docker-compose.yml docker-compose.prod.yml .env.example infrastructure \
-            | ssh server "mkdir -p '$APP_DIR' && tar -xzf - -C '$APP_DIR'"
-
-      - name: Transfer image
-        run: docker save "stock-backend:$SHA" | gzip -1 | ssh server 'gunzip | docker load'
-
-      - name: Deploy (backup → migrate → health check → rollback on failure)
-        run: ssh server "APP_DIR='$APP_DIR' '$APP_DIR/infrastructure/deploy/deploy.sh' '$SHA'"
-
-      - name: Clean up SSH key
-        if: always()
-        run: rm -rf ~/.ssh
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:$SHA"
+          docker push "$IMAGE:main"
+          echo "### 이미지 게시: \`$IMAGE:main\` = \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "서버가 5분 안에 가져가 배포한다 (journalctl -u stock-pull-deploy)." >> "$GITHUB_STEP_SUMMARY"

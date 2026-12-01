@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # 서버 최초 준비 (Ubuntu 22.04/24.04 기준, root로 한 번 실행). docs/deploy.md 1단계.
 #
-#   sudo bash server-setup.sh "<GitHub Actions 배포용 공개키 한 줄>"
+#   sudo bash server-setup.sh ["<deploy 사용자로 접속할 공개키 한 줄>"]
 #
 # 하는 일: 스왑 2GB, Docker 엔진·Compose 설치, 배포 사용자(deploy) 생성, /opt/stock·백업 폴더, 방화벽(SSH만 허용),
-#          일 1회 base backup cron 등록. 앱 포트(8080)와 DB 포트는 외부에 열지 않는다.
+#          배포 파일 내려받기, 자동 배포 타이머(5분마다 새 이미지 확인), 일 1회 base backup cron.
+#          앱 포트(8080)와 DB 포트는 외부에 열지 않는다. 다시 실행해도 된다.
 set -euo pipefail
-PUBKEY=${1:?usage: server-setup.sh "<ssh public key>"}
+PUBKEY=${1:-}
 DEPLOY_USER=${DEPLOY_USER:-deploy}
 APP_DIR=${APP_DIR:-/opt/stock}
 BACKUP_ROOT=${BACKUP_ROOT:-/var/backups/trading}
@@ -45,14 +46,16 @@ JSON
   systemctl restart docker
 fi
 
-# 2) 배포 사용자. docker 그룹은 사실상 root 권한이므로 이 키는 배포 전용으로만 쓴다
+# 2) 배포 사용자. docker 그룹은 사실상 root 권한이다
 id "$DEPLOY_USER" >/dev/null 2>&1 || useradd --create-home --shell /bin/bash "$DEPLOY_USER"
 usermod -aG docker "$DEPLOY_USER"
-install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "/home/$DEPLOY_USER/.ssh"
-AUTH="/home/$DEPLOY_USER/.ssh/authorized_keys"
-touch "$AUTH"
-grep -qxF "$PUBKEY" "$AUTH" || echo "$PUBKEY" >> "$AUTH"
-chown "$DEPLOY_USER:$DEPLOY_USER" "$AUTH"; chmod 600 "$AUTH"
+if [[ -n "$PUBKEY" ]]; then
+  install -d -m 700 -o "$DEPLOY_USER" -g "$DEPLOY_USER" "/home/$DEPLOY_USER/.ssh"
+  AUTH="/home/$DEPLOY_USER/.ssh/authorized_keys"
+  touch "$AUTH"
+  grep -qxF "$PUBKEY" "$AUTH" || echo "$PUBKEY" >> "$AUTH"
+  chown "$DEPLOY_USER:$DEPLOY_USER" "$AUTH"; chmod 600 "$AUTH"
+fi
 
 # 3) 폴더
 install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$APP_DIR" "$BACKUP_ROOT" "$BACKUP_ROOT/predeploy"
@@ -66,7 +69,42 @@ CRON=/etc/cron.d/stock-base-backup
 echo "30 22 * * * $DEPLOY_USER cd $APP_DIR && BACKUP_DIR=$BACKUP_ROOT/base ./infrastructure/backup/base-backup.sh >> $BACKUP_ROOT/base-backup.log 2>&1" > "$CRON"
 chmod 644 "$CRON"
 
+# 6) 배포 파일 (compose, infrastructure/) 첫 내려받기. 이후에는 pull-deploy.sh가 배포할 커밋 기준으로 갱신한다
+REPO=${REPO:-wisewater0916-collab/stock}
+if [[ ! -f "$APP_DIR/infrastructure/deploy/pull-deploy.sh" ]]; then
+  curl -fsSL "https://codeload.github.com/$REPO/tar.gz/main" \
+    | sudo -u "$DEPLOY_USER" tar -xz -C "$APP_DIR" --strip-components=1 --wildcards \
+        '*/docker-compose.yml' '*/docker-compose.prod.yml' '*/.env.example' '*/infrastructure/*'
+fi
+
+# 7) 자동 배포 타이머: 5분마다 GHCR의 stock-backend:main 을 확인해 커밋이 바뀌었으면 배포
+cat > /etc/systemd/system/stock-pull-deploy.service <<UNIT
+[Unit]
+Description=Pull and deploy the latest stock-backend image
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=$DEPLOY_USER
+Environment=APP_DIR=$APP_DIR
+ExecStart=$APP_DIR/infrastructure/deploy/pull-deploy.sh
+TimeoutStartSec=20min
+UNIT
+cat > /etc/systemd/system/stock-pull-deploy.timer <<'UNIT'
+[Unit]
+Description=Check for a new stock-backend image every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now stock-pull-deploy.timer
+
 echo
-echo "완료. 다음: $APP_DIR/.env 작성 (docs/deploy.md 2단계)"
-echo "GitHub 시크릿 DEPLOY_KNOWN_HOSTS 값 (다른 PC에서 ssh-keyscan으로 얻은 값과 일치하는지 확인):"
-ssh-keyscan -t ed25519 localhost 2>/dev/null | sed "s/^localhost/<서버 IP 또는 도메인>/"
+echo "완료. 다음: $APP_DIR/.env 작성 (docs/deploy.md 3단계). .env가 생기면 타이머가 5분 안에 첫 배포를 한다"
+echo "자동 배포 타이머: systemctl list-timers stock-pull-deploy.timer / 로그: journalctl -u stock-pull-deploy -n 100"

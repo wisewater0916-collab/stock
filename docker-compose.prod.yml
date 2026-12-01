@@ -1,5 +1,5 @@
 # 서버 배포용 덮어쓰기 파일 (docs/deploy.md).
-# 서버는 이미지를 빌드하지 않는다. GitHub Actions가 빌드한 이미지를 SSH로 받아
+# 서버는 이미지를 빌드하지 않는다. GitHub Actions가 GHCR에 올린 이미지를 pull-deploy.sh가 받아
 # stock-backend:<커밋> 과 stock-backend:current 로 태그하고, 여기서는 그 이미지만 쓴다.
 # 서버 .env 에 COMPOSE_FILE=docker-compose.yml:docker-compose.prod.yml 을 두면 `docker compose ...`가 이 파일을 함께 읽는다.
 services:
