@@ -26,4 +26,4 @@ if [[ -n "$SHA" ]]; then
   echo "$SHA" > .deployed-commit
 fi
 docker compose up -d --no-build backend
-echo "복원 완료. 상태: curl -s localhost:8080/actuator/health"
+echo "복원 완료. 상태: curl -s localhost:${STOCK_HTTP_PORT:-8080}/actuator/health  (.env 의 STOCK_HTTP_PORT)"

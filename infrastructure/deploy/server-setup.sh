@@ -6,6 +6,7 @@
 # 하는 일: 스왑 2GB, Docker 엔진·Compose 설치, 배포 사용자(deploy) 생성, /opt/stock·백업 폴더, 방화벽(SSH만 허용),
 #          배포 파일 내려받기, 자동 배포 타이머(5분마다 새 이미지 확인), 일 1회 base backup cron.
 #          앱 포트(8080)와 DB 포트는 외부에 열지 않는다. 다시 실행해도 된다.
+#          다른 서비스가 이미 도는 서버에서도 쓸 수 있게: 이미 설치된 Docker는 재시작하지 않고, 꺼져 있는 ufw는 켜지 않는다.
 set -euo pipefail
 PUBKEY=${1:-}
 DEPLOY_USER=${DEPLOY_USER:-deploy}
@@ -23,8 +24,10 @@ if ! swapon --show | grep -q .; then
   echo 'vm.swappiness=10' > /etc/sysctl.d/99-stock-swap.conf && sysctl -q -p /etc/sysctl.d/99-stock-swap.conf
 fi
 
-# 1) Docker 공식 저장소에서 엔진 + compose 플러그인
+# 1) Docker 공식 저장소에서 엔진 + compose 플러그인 (이미 있으면 건드리지 않는다)
+fresh_docker=false
 if ! command -v docker >/dev/null; then
+  fresh_docker=true
   apt-get update -q
   apt-get install -y -q ca-certificates curl
   install -m 0755 -d /etc/apt/keyrings
@@ -38,8 +41,9 @@ fi
 apt-get install -y -q curl ufw
 systemctl enable --now docker
 
-# 컨테이너 로그가 디스크를 채우지 않도록
-if [[ ! -f /etc/docker/daemon.json ]]; then
+# 컨테이너 로그가 디스크를 채우지 않도록. 새로 설치한 Docker에만 (기존 Docker 재시작은 돌고 있는 다른 컨테이너를 끊는다).
+# stock 컨테이너는 docker-compose.yml 에서 따로 로그 크기를 제한한다
+if $fresh_docker && [[ ! -f /etc/docker/daemon.json ]]; then
   cat > /etc/docker/daemon.json <<'JSON'
 { "log-driver": "json-file", "log-opts": { "max-size": "20m", "max-file": "5" } }
 JSON
@@ -61,8 +65,12 @@ fi
 install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$APP_DIR" "$BACKUP_ROOT" "$BACKUP_ROOT/predeploy"
 
 # 4) 방화벽: SSH만. Vultr Ubuntu 이미지는 ufw가 이미 켜져 있고 22만 열려 있다 (그대로 유지). (Docker가 공개한 포트는 ufw를 우회하므로 compose에서 127.0.0.1에만 바인딩한다)
-ufw allow OpenSSH
-ufw --force enable
+# 이미 꺼져 있는 ufw를 켜면 같은 서버의 다른 서비스(예: tailscale) 접속이 막힐 수 있어 켜지 않고 알리기만 한다
+if ufw status | grep -q "Status: active"; then
+  ufw allow OpenSSH
+else
+  echo "참고: ufw가 꺼져 있다. 켜지 않았다 (Vultr 방화벽 그룹이 막아 주는지 확인)"
+fi
 
 # 5) 일 1회 base backup (UTC 22:30 = 미국 장 마감 후)
 CRON=/etc/cron.d/stock-base-backup
