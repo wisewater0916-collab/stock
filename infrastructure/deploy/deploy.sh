@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 서버에서 실행하는 배포 스크립트 (GitHub Actions cd.yml이 SSH로 호출한다. 손으로 실행해도 된다).
+# 서버에서 실행하는 배포 스크립트 (pull-deploy.sh가 호출한다. 손으로 실행해도 된다).
 #
 #   infrastructure/deploy/deploy.sh <커밋 SHA>
 #
