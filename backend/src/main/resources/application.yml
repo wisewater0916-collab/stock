@@ -42,9 +42,17 @@ mybatis:
     local-cache-scope: statement
 
 server:
-  # 인증(비밀번호+TOTP) 구현 전까지 기본은 로컬 바인딩. Docker에서는 127.0.0.1로만 포트를 공개한다.
+  # 로그인(비밀번호+TOTP)이 있어도 기본은 로컬 바인딩. 외부 접근은 SSH 터널 또는 TLS 역방향 프록시로만 (ADR 0001 #34)
   address: ${SERVER_ADDRESS:127.0.0.1}
   port: ${SERVER_PORT:8080}
+  servlet:
+    session:
+      timeout: 30m          # 유휴 만료. 절대 만료 12시간은 SecurityConfig가 확인한다
+      cookie:
+        name: TRADING_SESSION
+        http-only: true
+        secure: ${COOKIE_SECURE:true}   # http://localhost(SSH 터널)는 브라우저가 안전한 출처로 취급한다
+        same-site: strict
 
 management:
   endpoints:
@@ -53,6 +61,11 @@ management:
         include: health,info
 
 trading:
+  security:
+    # TOTP 비밀 암호화 키 (base64 32바이트, openssl rand -base64 32). 바꾸면 TOTP를 다시 등록해야 한다
+    secret-key: ${TRADING_SECRET_KEY:}
+    # 최초 사용자 등록에만 쓰는 토큰. 등록이 끝나면 비워도 된다
+    setup-token: ${TRADING_SETUP_TOKEN:}
   mode: ${TRADING_MODE:BACKTEST}
   code-commit: ${GIT_COMMIT:dev}
   fx:

@@ -6,7 +6,12 @@ import com.trading.execution.PortfolioQuery;
 import com.trading.execution.persistence.ExecutionMapper;
 import com.trading.operations.OpsProperties;
 import com.trading.operations.persistence.OpsMapper;
+import com.trading.security.AuthController;
+import com.trading.security.AuthService;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -17,19 +22,28 @@ import org.springframework.web.bind.annotation.RestController;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * PAPER 계좌 상태 조회와 계획 승인 (설계서 3장 승인 창, 10.2).
- * 승인은 화면에 보인 content hash를 함께 보내야 한다. 인증(비밀번호+TOTP)은 승인 화면과 함께 다음 단계에서 붙이며,
- * 그 전까지 API는 127.0.0.1에만 열린다 (ADR 0001 #18).
+ * 모든 API는 비밀번호 + TOTP 로그인 세션이 필요하다 (SecurityConfig).
+ * 승인은 2단계다: TOTP 재인증으로 승인 nonce를 받고(5분, 1회용, 사용자·계획·해시에 묶임),
+ * 화면에 보인 content hash와 nonce를 함께 보내 승인한다 (설계서 14장). 승인자는 로그인 사용자다.
  */
 @RestController
 @RequestMapping("/api/paper")
 @ConditionalOnProperty(name = "trading.mode", havingValue = "PAPER")
 public class PaperController {
 
-    public record ApproveRequest(String contentHash, String approver) {}
+    public record NonceRequest(String contentHash, String totp) {}
+
+    public record ApproveRequest(String contentHash, String nonce) {}
+
+    public record TotpRequest(String totp) {}
+
+    /** 화면에서 운영자가 풀 수 있는 정지 사유. 나머지는 원인이 해소되면 각 서비스가 스스로 푼다. */
+    public static final Set<String> MANUALLY_CLEARABLE = Set.of("EXTERNAL_ORDER", "DRAWDOWN_HALT", "PRE_OPEN_MISSED");
 
     private final OpsProperties props;
     private final AccountService accounts;
@@ -37,9 +51,11 @@ public class PaperController {
     private final PlanService plans;
     private final ExecutionMapper db;
     private final OpsMapper ops;
+    private final AuthService auth;
 
     public PaperController(OpsProperties props, AccountService accounts, PortfolioQuery portfolio, PlanService plans,
-                           ExecutionMapper db, OpsMapper ops) {
+                           ExecutionMapper db, OpsMapper ops, AuthService auth) {
+        this.auth = auth;
         this.props = props;
         this.accounts = accounts;
         this.portfolio = portfolio;
@@ -76,15 +92,45 @@ public class PaperController {
         return db.recentOrders(props.accountId(), 100);
     }
 
+    @PostMapping("/plans/{id}/approval-nonce")
+    public ResponseEntity<Map<String, Object>> nonce(@PathVariable UUID id, @RequestBody NonceRequest req, HttpServletRequest http) {
+        String user = AuthController.currentUser();
+        if (!auth.verifyTotp(user, req.totp(), http.getRemoteAddr(), "APPROVAL_NONCE")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "invalid code"));
+        }
+        String nonce = plans.issueApprovalNonce(id, req.contentHash(), user);
+        return ResponseEntity.ok(Map.of("nonce", nonce, "ttlSeconds", PlanService.NONCE_TTL.toSeconds()));
+    }
+
     @PostMapping("/plans/{id}/approve")
     public Map<String, Object> approve(@PathVariable UUID id, @RequestBody ApproveRequest req) {
-        plans.approve(id, req.contentHash(), req.approver() == null ? "user" : req.approver());
+        String user = AuthController.currentUser();
+        plans.approveWithNonce(id, req.contentHash(), user, req.nonce());
+        auth.record(user, "PLAN_APPROVED", id.toString(), Map.of("contentHash", req.contentHash()));
         return Map.of("planId", id, "status", "APPROVED");
     }
 
     @PostMapping("/plans/{id}/reject")
-    public Map<String, Object> reject(@PathVariable UUID id, @RequestBody(required = false) ApproveRequest req) {
-        plans.reject(id, req == null || req.approver() == null ? "user" : req.approver());
+    public Map<String, Object> reject(@PathVariable UUID id) {
+        String user = AuthController.currentUser();
+        plans.reject(id, user);
+        auth.record(user, "PLAN_REJECTED", id.toString(), Map.of());
         return Map.of("planId", id, "status", "REJECTED");
+    }
+
+    @PostMapping("/halts/{reason}/clear")
+    public ResponseEntity<Map<String, Object>> clearHalt(@PathVariable String reason, @RequestBody TotpRequest req,
+                                                         HttpServletRequest http) {
+        String user = AuthController.currentUser();
+        if (!MANUALLY_CLEARABLE.contains(reason)) {
+            return ResponseEntity.status(HttpStatus.BAD_REQUEST)
+                    .body(Map.of("error", "halt " + reason + " clears automatically when its cause is resolved"));
+        }
+        if (!auth.verifyTotp(user, req.totp(), http.getRemoteAddr(), "CLEAR_HALT")) {
+            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(Map.of("error", "invalid code"));
+        }
+        accounts.clearHalt(props.accountId(), reason, "user:" + user);
+        auth.record(user, "HALT_CLEARED", reason, Map.of("accountId", props.accountId()));
+        return ResponseEntity.ok(Map.of("cleared", reason));
     }
 }

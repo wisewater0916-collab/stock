@@ -54,4 +54,14 @@
 | 30 | 운영 시각 | 마감 + 데이터 지연(2시간) 후 마감 작업, 승인 마감 = 개장 90분 전, 개장 전 작업 = 개장 60분 전 ~ 15분 전. 이 창을 놓치면 늦게 제출하지 않고 SKIPPED_LATE (보유가 있으면 PRE_OPEN_MISSED 정지) | 3장 일과(21:00/22:00 KST)를 뉴욕 캘린더 기준으로 옮김. 16.1 늦은 catch-up 금지 |
 | 31 | 스케줄러 | Quartz JDBC JobStore에 driver 하나(5분 주기, 동시 실행 금지, misfire는 다음 주기). 작업은 `tb_job_run`의 run_key(작업·계좌·세션)로 한 번만 성공, 단계는 `tb_job_step`에 기록. 실패는 5회까지 재시도 후 dead-letter, 데이터 미적재(WAITING_DATA)는 횟수에 세지 않음 | 4장 Quartz, 16.1. 기본 꺼짐(`TRADING_SCHEDULER_ENABLED=true`로 켬) |
 | 32 | 운영 계좌 | PAPER 프로세스당 계좌 하나(`PAPER_ACCOUNT_ID`, 없으면 시작 시 7,142.857143 USD로 생성) | PaperBroker가 계좌 하나만 흉내 낸다 |
-| 33 | 승인 API | `/api/paper/plans/{id}/approve`는 화면에 보인 content hash를 같이 받아야 한다. 인증 없이 127.0.0.1에만 열림 | PR 4에서 비밀번호+TOTP와 승인 화면 뒤로 옮긴다 |
+| 33 | 승인 API | `/api/paper/plans/{id}/approve`는 화면에 보인 content hash를 같이 받아야 한다 | PR 4에서 로그인과 승인 nonce 뒤로 옮김 (#36) |
+
+## 로그인과 운영 화면 (PR 4)
+
+| # | 항목 | 결정 | 이유 / 후속 |
+|---|---|---|---|
+| 34 | 인증 방식 | 운영자 1명, 비밀번호(BCrypt 12, 12자 이상) + TOTP(RFC 6238, SHA1·6자리·30초, ±1 구간) 2단계. 5회 실패 시 15분 잠금, 원격 주소별 15분 20회 제한, 이미 쓴 TOTP 구간 재사용 금지. 사용자 테이블은 JPA(#26 단순 CRUD) | 17장. 네트워크 노출은 그대로 127.0.0.1 + SSH 터널(또는 TLS 역방향 프록시) |
+| 35 | TOTP 비밀 보관 | AES-256-GCM으로 암호화해 DB에 저장, 키는 `TRADING_SECRET_KEY`(base64 32바이트, DB 밖). 최초 등록은 `TRADING_SETUP_TOKEN`을 아는 사람만, TOTP가 켜진 사용자가 생기면 닫힘 | 키 분실 시 TOTP 재등록 필요. 키 교체 절차는 운영 runbook에서 |
+| 36 | 승인 nonce | 승인 전에 TOTP 재인증으로 nonce 발급(32바이트 난수, SHA-256만 저장, 5분, 1회용, 사용자·계획 revision·내용 해시에 묶임). 승인 트랜잭션 안에서 조건부 UPDATE로 소비. 승인자는 세션 사용자 | 14장. 정지 해제·전체 세션 폐기도 TOTP 재확인 |
+| 37 | 세션 | 서버 세션(쿠키 `TRADING_SESSION`, HttpOnly·Secure·SameSite=Strict), 로그인 완료 시 세션 ID 교체, 유휴 30분·절대 12시간, 사용자별 `sessions_valid_after` 이전 세션 무효. CSRF는 XSRF-TOKEN 쿠키 → X-XSRF-TOKEN 헤더 | 단일 인스턴스라 세션 저장소를 따로 두지 않는다 |
+| 38 | 화면 | Vue 3 + TypeScript + Vite, 해시 라우팅, 상태 관리 라이브러리 없음, NAV 차트 Lightweight Charts. 빌드 결과를 백엔드 static으로 같은 출처 제공, CSP `default-src 'self'` | 화면에서 풀 수 있는 정지는 EXTERNAL_ORDER·DRAWDOWN_HALT·PRE_OPEN_MISSED만 (나머지는 원인 해소 시 자동) |

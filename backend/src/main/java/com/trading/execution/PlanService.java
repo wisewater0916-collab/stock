@@ -182,6 +182,38 @@ public class PlanService {
         db.setPlanStatus(planId, "APPROVED");
     }
 
+    /** 승인 nonce 수명 (설계서 14장: 짧은 수명, 1회용). */
+    public static final Duration NONCE_TTL = Duration.ofMinutes(5);
+
+    /**
+     * TOTP 재인증을 통과한 사용자에게 승인 nonce를 발급한다. nonce는 사용자·계획 revision·내용 해시에 묶인다.
+     * 호출자(API)가 재인증을 끝낸 뒤 부른다.
+     */
+    @Transactional
+    public String issueApprovalNonce(UUID planId, String shownHash, String username) {
+        Map<String, Object> p = db.lockPlan(planId);
+        if (p == null) throw new IllegalArgumentException("unknown plan " + planId);
+        if (!"READY".equals(p.get("status"))) throw new IllegalStateException("plan is " + p.get("status"));
+        if (!p.get("content_hash").toString().equals(shownHash)) throw new IllegalStateException("plan hash mismatch");
+        byte[] raw = new byte[32];
+        RANDOM.nextBytes(raw);
+        String nonce = java.util.HexFormat.of().formatHex(raw);
+        Instant now = clock.now();
+        db.insertApprovalNonce(Hashing.sha256(nonce), username, planId, shownHash, ts(now), ts(now.plus(NONCE_TTL)));
+        return nonce;
+    }
+
+    /** nonce를 소비하고 같은 트랜잭션에서 승인한다. nonce가 틀리거나 만료·재사용이면 승인하지 않는다. */
+    @Transactional
+    public void approveWithNonce(UUID planId, String shownHash, String username, String nonce) {
+        if (nonce == null || nonce.isBlank()) throw new IllegalStateException("approval nonce required");
+        int n = db.consumeApprovalNonce(Hashing.sha256(nonce), username, planId, shownHash, ts(clock.now()));
+        if (n != 1) throw new IllegalStateException("approval nonce invalid, expired or already used");
+        approve(planId, shownHash, username);
+    }
+
+    private static final java.security.SecureRandom RANDOM = new java.security.SecureRandom();
+
     @Transactional
     public void reject(UUID planId, String actor) {
         int n = db.rejectReadyPlan(planId);

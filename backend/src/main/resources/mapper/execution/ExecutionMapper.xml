@@ -127,6 +127,17 @@
         INSERT INTO tb_approval (approval_id, plan_id, approved_hash, approver) VALUES (#{approvalId}, #{planId}, #{hash}, #{approver})
     </insert>
 
+    <insert id="insertApprovalNonce">
+        INSERT INTO tb_approval_nonce (nonce_hash, username, plan_id, content_hash, issued_at, expires_at)
+        VALUES (#{nonceHash}, #{username}, #{planId}, #{contentHash}, #{issuedAt}, #{expiresAt})
+    </insert>
+
+    <update id="consumeApprovalNonce">
+        UPDATE tb_approval_nonce SET consumed_at = #{now}
+         WHERE nonce_hash = #{nonceHash} AND username = #{username} AND plan_id = #{planId}
+           AND content_hash = #{contentHash} AND consumed_at IS NULL AND expires_at &gt; #{now}
+    </update>
+
     <select id="planItems" resultType="com.trading.execution.persistence.ExecutionMapper$PlanItemRow">
         SELECT item_no, symbol, side, intent_role, quantity, limit_price, stop_price, reserved_cash, reserved_risk
           FROM tb_order_plan_item WHERE plan_id = #{id} ORDER BY item_no
