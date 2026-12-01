@@ -24,15 +24,23 @@ ssh-keygen -t ed25519 -f ~/.ssh/stock_deploy -N "" -C "github-actions-deploy"
 
 `stock_deploy`(개인키)는 GitHub 시크릿에만 넣고, `stock_deploy.pub`(공개키)는 서버에 등록한다.
 
-### 2. 서버 준비 (Ubuntu 22.04/24.04, root)
+### 2. 서버 준비 (Vultr, Ubuntu 24.04 LTS x64, root)
+
+Vultr에서 확인할 것:
+- **Firewall 그룹**: 쓰고 있다면 인바운드는 TCP 22만 둔다. GitHub Actions 러너 IP는 매번 바뀌므로 22를 내 IP로만 좁히면 자동 배포가 막힌다
+  (좁히고 싶으면 비밀번호 로그인을 끄는 쪽으로 보호한다, 아래). 8080·5432는 열지 않는다.
+- **Automatic Backups**(유료, 서버 요금의 약 20%): 켜 두기를 권한다. 아래 백업은 같은 디스크에 있어 서버를 잃으면 함께 잃는다.
+  Vultr 백업이 그 사이 오프사이트 역할을 한다.
+- Vultr 이미지는 root 비밀번호 로그인이 켜져 있다. 내 PC 키로 접속되는 것을 확인한 뒤
+  `/etc/ssh/sshd_config`에 `PasswordAuthentication no`를 넣고 `systemctl restart ssh` 하기를 권한다.
+
 
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/wisewater0916-collab/stock/main/infrastructure/deploy/server-setup.sh
-#  (저장소가 비공개면 이 파일을 scp로 올린다)
 sudo bash server-setup.sh "$(cat stock_deploy.pub 의 내용)"
 ```
 
-Docker·Compose 설치, `deploy` 사용자(공개키 등록), `/opt/stock`, `/var/backups/trading`, 방화벽(SSH만), 일 1회 base backup cron을 만든다.
+스왑 2GB, Docker·Compose 설치, `deploy` 사용자(공개키 등록), `/opt/stock`, `/var/backups/trading`, 방화벽(SSH만), 일 1회 base backup cron을 만든다.
 마지막에 출력되는 호스트 키 줄을 3단계 `DEPLOY_KNOWN_HOSTS`에 쓴다.
 
 ### 3. 서버 `.env` 작성 (`/opt/stock/.env`, deploy 사용자로)
@@ -90,4 +98,4 @@ cat /opt/stock/.deployed-commit             # 배포된 커밋
 배포가 실패하면 deploy.sh는 직전 이미지로 되돌리고 실패로 끝난다. 새 버전이 이미 DB 마이그레이션을 적용했다면
 옛 이미지는 대개 그대로 동작하지만(Flyway는 미래 버전을 무시), 스키마가 호환되지 않으면 위 DB 되돌리기를 쓴다.
 
-백업은 아직 같은 서버 디스크에만 있다. 서버를 잃으면 백업도 잃는다. 오프사이트 복사(`BACKUP_REMOTE`)는 다음 단계다.
+백업은 같은 서버 디스크에만 있다. 서버를 잃으면 백업도 잃는다. 그때까지는 Vultr Automatic Backups가 대신하고, 오프사이트 복사(`BACKUP_REMOTE`, 예: Vultr Object Storage)는 다음 단계다.

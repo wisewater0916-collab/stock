@@ -3,7 +3,7 @@
 #
 #   sudo bash server-setup.sh "<GitHub Actions 배포용 공개키 한 줄>"
 #
-# 하는 일: Docker 엔진·Compose 설치, 배포 사용자(deploy) 생성, /opt/stock·백업 폴더, 방화벽(SSH만 허용),
+# 하는 일: 스왑 2GB, Docker 엔진·Compose 설치, 배포 사용자(deploy) 생성, /opt/stock·백업 폴더, 방화벽(SSH만 허용),
 #          일 1회 base backup cron 등록. 앱 포트(8080)와 DB 포트는 외부에 열지 않는다.
 set -euo pipefail
 PUBKEY=${1:?usage: server-setup.sh "<ssh public key>"}
@@ -13,6 +13,14 @@ BACKUP_ROOT=${BACKUP_ROOT:-/var/backups/trading}
 
 . /etc/os-release
 [[ "${ID:-}" == "ubuntu" ]] || echo "경고: Ubuntu가 아니다 ($PRETTY_NAME). Docker 설치 단계를 직접 확인할 것"
+
+# 0) 스왑 2GB. Vultr 등 클라우드 이미지는 스왑이 없다. 4GB에서 DB 1GB + 앱 1.5GB + 배포 중 이미지 적재가
+#    겹칠 때 OOM으로 DB가 죽지 않게 하는 안전판 (평소에는 거의 쓰지 않도록 swappiness 10)
+if ! swapon --show | grep -q .; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' >> /etc/fstab
+  echo 'vm.swappiness=10' > /etc/sysctl.d/99-stock-swap.conf && sysctl -q -p /etc/sysctl.d/99-stock-swap.conf
+fi
 
 # 1) Docker 공식 저장소에서 엔진 + compose 플러그인
 if ! command -v docker >/dev/null; then
@@ -49,7 +57,7 @@ chown "$DEPLOY_USER:$DEPLOY_USER" "$AUTH"; chmod 600 "$AUTH"
 # 3) 폴더
 install -d -o "$DEPLOY_USER" -g "$DEPLOY_USER" "$APP_DIR" "$BACKUP_ROOT" "$BACKUP_ROOT/predeploy"
 
-# 4) 방화벽: SSH만. (Docker가 공개한 포트는 ufw를 우회하므로 compose에서 127.0.0.1에만 바인딩한다)
+# 4) 방화벽: SSH만. Vultr Ubuntu 이미지는 ufw가 이미 켜져 있고 22만 열려 있다 (그대로 유지). (Docker가 공개한 포트는 ufw를 우회하므로 compose에서 127.0.0.1에만 바인딩한다)
 ufw allow OpenSSH
 ufw --force enable
 
