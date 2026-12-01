@@ -1,0 +1,95 @@
+# AI 미국주식 자동매매 시스템
+
+설계 기준: `ai_stock_trading_design_v0.11_claude` (사용자 PC `D:\temp\stock`).
+확정 결정: D002 일봉(장 마감 후 하루 한 번 판단), D005 AI는 veto 전용, D029 PAPER 가상 자본 1,000만원.
+
+> 이 저장소에는 **실계좌 주문 경로가 없다.** 증권사 키·실전 endpoint는 어떤 설정에도 존재하지 않으며,
+> LIVE 전환은 설계서 20장의 별도 배포 절차와 Gate 승인 이후에만 다룬다.
+
+## 현재 구현 범위
+
+설계서 18장 기준 Phase 1(기반 + 시점 데이터)과 Phase 2(백테스트 + 전략)의 핵심을 먼저 만들었다.
+PAPER 집행(Intent/Outbox/Gateway/Inbox·대사)은 다음 PR에서 이어간다.
+
+| 영역 | 내용 | 설계서 |
+|---|---|---|
+| 공통 | `TradingClock`(재생/시스템 시계), BigDecimal 금액 규칙, SHA-256 hash chain | 1.2, 13.1 |
+| 캘린더 | NYSE 규칙 기반 휴장·조기폐장·서머타임, 임시 휴장 목록 | 5장, 16장 |
+| 시점 데이터 | 일봉 revision(`available_at`), 기업행위 revision, 시점별 유니버스, 품질 검증, `MarketView` 시점 봉인 | 5.1, 5.3, 8.3 |
+| 지표 | SMA, Wilder RSI/ATR, 평균 거래대금·거래량 (순수 함수) | 6장 |
+| 전략 | STR001 Trend Pullback, 진입 필터(veto·실적 제한) 인터페이스 | 8.1, 7.2 |
+| 리스크 | 9.1 사이징, 9.2 한도(STR001 sleeve 1.5%/3종목), 9.3 사전 검증, 손실 한도·낙폭 단계 | 9장, 8A.3 |
+| 백테스트 | 장전 DAY 지정가 체결 모델(BASE/CONSERVATIVE), 같은 봉 손절 보수 처리, E1/E2 청산 계층, T+1 결제, SPY 벤치마크, 11.3 지표, 결정론 이벤트 해시 | 8A.1, 9.6A, 11장 |
+| 저장 | Flyway 스키마, revision·원본·감사 테이블 추가 전용 트리거, CSV 적재, manifest 생성·재현 검증, 백테스트 결과 저장 | 13장 |
+| 운영 | Docker Compose(2 vCPU/4GB 메모리 상한), WAL 아카이브, base backup 스크립트, GitHub Actions CI | 4장, 16장 |
+
+## 구조
+
+```
+backend/src/main/java/com/trading/
+├── common/       Clock, Money, Hashing, MyBatis 타입 핸들러
+├── marketdata/   DailyBar, CorporateAction, NyseCalendar, PitDataset(MarketView), BarValidator
+│   └── persistence/  CSV 적재, manifest 서비스, MyBatis 매퍼
+├── analysis/     Indicators
+├── strategy/     TradingStrategy, EntryFilter, str001/
+├── risk/         RiskPolicy, RiskEngine, LossGuard, CostModel
+├── backtest/     BacktestEngine, PerformanceCalculator
+│   └── persistence/  BacktestService, 매퍼
+└── api/          REST (데이터 적재, manifest, 백테스트)
+```
+
+ArchUnit 시험으로 경계를 강제한다: `strategy`/`risk`/`analysis`는 Spring·DB·웹에 의존하지 않고,
+결정 로직은 `Instant.now()`를 직접 호출하지 않는다 (재현성).
+
+## 실행
+
+```bash
+cp .env.example .env          # DB_PASSWORD 변경
+docker compose up -d --build
+curl -s localhost:8080/actuator/health
+```
+
+API는 인증 구현 전이므로 호스트의 `127.0.0.1:8080`에만 열린다. 원격 서버에서는 `ssh -L 8080:localhost:8080`로 접근한다.
+
+### 데이터 적재 (제공처 중립 CSV)
+
+데이터 제공처는 Phase 0에서 확정한다(D009). 그 전까지는 아래 CSV로 적재한다. 원본은 해시와 함께 불변 저장되고, 값이 바뀐 행만 새 revision이 된다.
+
+| 파일 | 헤더 |
+|---|---|
+| 일봉 | `symbol,date,open,high,low,close,volume[,published_at]` (원가격) |
+| 기업행위 | `symbol,ex_date,type,value,published_at` (`type` = `SPLIT`/`CASH_DIVIDEND`) |
+| 유니버스 | `universe,symbol,added_on,removed_on,published_at` |
+
+`published_at`이 없는 과거 일봉은 `RESEARCH_BACKFILL` 모드에서 "장 마감 + 2시간"을 `available_at`으로 쓰고 `ASSUMED_LAG`로 표시한다.
+
+```bash
+curl -F provider=csv -F file=@universe.csv localhost:8080/api/data/universe
+curl -F provider=csv -F file=@bars.csv localhost:8080/api/data/bars
+curl -F provider=csv -F file=@actions.csv localhost:8080/api/data/corporate-actions
+
+# manifest: 유니버스 + 레짐 지수(SPY)를 기간·knowledge cutoff로 고정
+curl -H 'Content-Type: application/json' localhost:8080/api/data/manifests \
+  -d '{"provider":"csv","universe":"SP500","from":"2015-01-02","to":"2024-12-31","extraSymbols":["SPY"]}'
+
+# 백테스트 (exitTier: E1_NEXT_OPEN | E2_STOP_RATCHET, fillModel: BASE | CONSERVATIVE, costMultiplier: 비용 스트레스)
+curl -H 'Content-Type: application/json' localhost:8080/api/backtests \
+  -d '{"manifestId":"<id>","start":"2016-01-04","end":"2024-12-31","exitTier":"E1_NEXT_OPEN","fillModel":"BASE"}'
+curl -s localhost:8080/api/backtests/<runId>
+```
+
+## 시험
+
+```bash
+cd backend
+mvn test                                                     # 단위·상태·결정론·아키텍처 시험
+TEST_DB_URL=jdbc:postgresql://localhost:5432/trading_test mvn test   # + PostgreSQL 통합 시험
+```
+
+주요 시험: 시점 데이터(늦은 정정·미공개 분할·유니버스 편출), 사이징 속성 시험(5,000개 무작위 입력에서 한도 초과 0건),
+백테스트 결정론(같은 입력 → 같은 이벤트 해시), 시험 종료 후 공개된 정정이 결과를 바꾸지 않음, 같은 봉 손절, 지정가 1틱 통과 규칙,
+추가 전용 테이블 UPDATE/DELETE 거부, manifest 재현 검증.
+
+## 구현 중 정한 사항 (설계서에 없는 세부)
+
+`docs/adr/0001-phase1-implementation-choices.md` 참고.

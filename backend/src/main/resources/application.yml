@@ -1,0 +1,42 @@
+spring:
+  application:
+    name: trading-backend
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/trading}
+    username: ${DB_USER:trading}
+    password: ${DB_PASSWORD:trading}
+    hikari:
+      maximum-pool-size: 5
+  flyway:
+    enabled: true
+  servlet:
+    multipart:
+      max-file-size: 200MB
+      max-request-size: 200MB
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+
+mybatis:
+  type-handlers-package: com.trading.common.mybatis
+  configuration:
+    map-underscore-to-camel-case: true
+
+server:
+  # 인증(비밀번호+TOTP) 구현 전까지 기본은 로컬 바인딩. Docker에서는 127.0.0.1로만 포트를 공개한다.
+  address: ${SERVER_ADDRESS:127.0.0.1}
+  port: ${SERVER_PORT:8080}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+trading:
+  mode: ${TRADING_MODE:BACKTEST}
+  code-commit: ${GIT_COMMIT:dev}
+  fx:
+    usd-krw-constant: ${FX_USD_KRW:1400}
+  data:
+    assumed-availability-lag: PT2H
