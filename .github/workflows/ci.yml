@@ -20,7 +20,15 @@ jobs:
           --health-cmd "pg_isready -U trading -d trading_test"
           --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
-      - uses: actions/checkout@v4
+      # 이 저장소는 SHA-256 git 객체 형식이라 actions/checkout(SHA-1 전제)이 ref를 찾지 못한다
+      - name: Checkout (SHA-256 repository)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://x-access-token:${TOKEN}@github.com/${{ github.repository }}"
+          git fetch -q --depth=1 origin "${{ github.sha }}"
+          git checkout -q FETCH_HEAD
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
