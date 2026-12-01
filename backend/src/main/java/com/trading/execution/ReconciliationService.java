@@ -4,7 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.trading.executiongateway.BrokerClient;
 import com.trading.executiongateway.ExecutionGateway;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import com.trading.execution.persistence.ExecutionMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -28,14 +28,14 @@ public class ReconciliationService {
 
     private static final BigDecimal CASH_TOLERANCE = new BigDecimal("0.01");
 
-    private final JdbcClient db;
+    private final ExecutionMapper db;
     private final TransactionTemplate tx;
     private final AccountService accounts;
     private final InboxService inbox;
     private final PortfolioQuery portfolio;
     private final ObjectMapper json;
 
-    public ReconciliationService(JdbcClient db, TransactionTemplate tx, AccountService accounts, InboxService inbox,
+    public ReconciliationService(ExecutionMapper db, TransactionTemplate tx, AccountService accounts, InboxService inbox,
                                  PortfolioQuery portfolio, ObjectMapper json) {
         this.db = db;
         this.tx = tx;
@@ -63,12 +63,10 @@ public class ReconciliationService {
                     UUID intentId = (UUID) o.get("intent_id");
                     tx.executeWithoutResult(s -> {
                         accounts.lock(accountId);
-                        String state = db.sql("SELECT state FROM tb_order WHERE intent_id = ? FOR UPDATE").param(intentId)
-                                .query(String.class).single();
+                        String state = db.lockOrderState(intentId);
                         if (OrderState.valueOf(state) == OrderState.UNRESOLVED) {
                             OrderState.UNRESOLVED.requireTransition(OrderState.ACKNOWLEDGED);
-                            db.sql("UPDATE tb_order SET state = 'ACKNOWLEDGED', broker_order_id = ?, version = version + 1, updated_at = now() WHERE intent_id = ?")
-                                    .params(st.get().brokerOrderId(), intentId).update();
+                            db.setOrderState(intentId, OrderState.ACKNOWLEDGED.name(), st.get().brokerOrderId());
                         }
                     });
                     resolved++;
@@ -98,9 +96,7 @@ public class ReconciliationService {
     }
 
     private List<Map<String, Object>> unresolved(String accountId) {
-        return db.sql("""
-                SELECT o.intent_id, i.client_order_id FROM tb_order o JOIN tb_order_intent i ON i.intent_id = o.intent_id
-                 WHERE o.account_id = ? AND o.state IN ('UNRESOLVED', 'DISPATCHING')""").param(accountId).query().listOfRows();
+        return db.unresolvedOrders(accountId);
     }
 
     private Result finish(String accountId, List<String> diffs, int resolved, boolean brokerReachable) {
@@ -108,10 +104,7 @@ public class ReconciliationService {
             accounts.lock(accountId);
             int left = unresolved(accountId).size();
             boolean matched = brokerReachable && diffs.isEmpty() && left == 0;
-            db.sql("""
-                    INSERT INTO tb_reconciliation_run (run_id, account_id, matched, differences, resolved_orders, unresolved_left)
-                    VALUES (?, ?, ?, ?::jsonb, ?, ?)""")
-                    .params(UUID.randomUUID(), accountId, matched, write(diffs), resolved, left).update();
+            db.insertReconciliationRun(UUID.randomUUID(), accountId, matched, write(diffs), resolved, left);
             AccountService.Account a = accounts.get(accountId);
             if (!matched) {
                 accounts.haltEntries(accountId, left > 0 ? "UNRESOLVED_ORDER" : "RECONCILIATION_MISMATCH", "reconciliation");

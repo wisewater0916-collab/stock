@@ -3,7 +3,7 @@ package com.trading.executiongateway;
 import com.trading.common.Hashing;
 import com.trading.execution.AccountService;
 import com.trading.execution.OrderState;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import com.trading.execution.persistence.ExecutionMapper;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
@@ -27,14 +27,14 @@ public final class ExecutionGateway {
 
     private record Claimed(UUID intentId, UUID attemptId, BrokerClient.SubmitRequest request) {}
 
-    private final JdbcClient db;
+    private final ExecutionMapper db;
     private final TransactionTemplate tx;
     private final AccountService accounts;
     private final BrokerClient broker;
     private final String instanceId;
     private final Duration leaseTtl;
 
-    public ExecutionGateway(JdbcClient db, TransactionTemplate tx, AccountService accounts, BrokerClient broker,
+    public ExecutionGateway(ExecutionMapper db, TransactionTemplate tx, AccountService accounts, BrokerClient broker,
                             String instanceId, Duration leaseTtl) {
         this.db = db;
         this.tx = tx;
@@ -86,14 +86,7 @@ public final class ExecutionGateway {
             if (!acquireLease(accountId)) {
                 throw new IllegalStateException("execution lease for " + accountId + " held by another gateway");
             }
-            Map<String, Object> row = db.sql("""
-                    SELECT x.outbox_id, i.intent_id, i.client_order_id, i.symbol, i.side, i.order_type, i.quantity,
-                           i.limit_price, i.stop_price, i.time_in_force, i.target_session, o.state
-                      FROM tb_outbox x JOIN tb_order_intent i ON i.intent_id = x.intent_id
-                      JOIN tb_order o ON o.intent_id = x.intent_id
-                     WHERE i.account_id = ? AND x.status = 'PENDING'
-                     ORDER BY x.outbox_id LIMIT 1 FOR UPDATE OF x SKIP LOCKED""").param(accountId).query().listOfRows()
-                    .stream().findFirst().orElse(null);
+            Map<String, Object> row = db.claimablePending(accountId);
             if (row == null) return null;
             UUID intentId = (UUID) row.get("intent_id");
             if (a.controlState() != AccountService.ControlState.APP_CONTROL) {
@@ -108,76 +101,57 @@ public final class ExecutionGateway {
                     (BigDecimal) row.get("stop_price"), (String) row.get("time_in_force"),
                     ((java.sql.Date) row.get("target_session")).toLocalDate());
             UUID attemptId = UUID.randomUUID();
-            db.sql("""
-                    INSERT INTO tb_order_attempt (attempt_id, intent_id, gateway_instance, request_hash, status)
-                    VALUES (?, ?, ?, ?, 'DISPATCHING')""")
-                    .params(attemptId, intentId, instanceId, Hashing.sha256(req.toString())).update();
-            db.sql("UPDATE tb_order SET state = ?, version = version + 1, updated_at = now() WHERE intent_id = ?")
-                    .params(next.name(), intentId).update();
+            db.insertAttempt(attemptId, intentId, instanceId, Hashing.sha256(req.toString()));
+            db.setOrderState(intentId, next.name(), null);
             // 전송을 시작한 명령은 다시 집어 가지 않는다 (재전송 금지)
-            db.sql("UPDATE tb_outbox SET status = 'CLAIMED', updated_at = now() WHERE outbox_id = ?")
-                    .param(row.get("outbox_id")).update();
+            db.setOutboxStatus(((Number) row.get("outbox_id")).longValue(), "CLAIMED");
             return new Claimed(intentId, attemptId, req);
         });
     }
 
     private boolean acquireLease(String accountId) {
-        int n = db.sql("""
-                INSERT INTO tb_execution_lease (account_id, holder, expires_at) VALUES (?, ?, now() + ?::interval)
-                ON CONFLICT (account_id) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
-                 WHERE tb_execution_lease.holder = EXCLUDED.holder OR tb_execution_lease.expires_at < now()""")
-                .params(accountId, instanceId, leaseTtl.toSeconds() + " seconds").update();
+        int n = db.acquireLease(accountId, instanceId, leaseTtl.toSeconds());
         return n == 1;
     }
 
     private void recordAck(Claimed c, BrokerClient.BrokerAck r) {
         tx.executeWithoutResult(s -> {
-            db.sql("UPDATE tb_order_attempt SET status = 'ACKNOWLEDGED', response = ?, finished_at = now() WHERE attempt_id = ?")
-                    .params(r.toString(), c.attemptId()).update();
+            db.finishAttempt(c.attemptId(), "ACKNOWLEDGED", r.toString());
             OrderState cur = currentState(c.intentId());
             if (cur == OrderState.DISPATCHING) {
-                db.sql("UPDATE tb_order SET state = 'ACKNOWLEDGED', broker_order_id = ?, version = version + 1, updated_at = now() WHERE intent_id = ?")
-                        .params(r.brokerOrderId(), c.intentId()).update();
+                db.setOrderState(c.intentId(), OrderState.ACKNOWLEDGED.name(), r.brokerOrderId());
             } else {
-                db.sql("UPDATE tb_order SET broker_order_id = COALESCE(broker_order_id, ?) WHERE intent_id = ?")
-                        .params(r.brokerOrderId(), c.intentId()).update();
+                db.setBrokerOrderIdIfMissing(c.intentId(), r.brokerOrderId());
             }
-            db.sql("UPDATE tb_outbox SET status = 'DONE', updated_at = now() WHERE intent_id = ?").param(c.intentId()).update();
+            db.completeOutbox(c.intentId());
         });
     }
 
     private void recordReject(Claimed c, BrokerClient.BrokerAck r) {
         tx.executeWithoutResult(s -> {
-            db.sql("UPDATE tb_order_attempt SET status = 'REJECTED', response = ?, finished_at = now() WHERE attempt_id = ?")
-                    .params(r.toString(), c.attemptId()).update();
+            db.finishAttempt(c.attemptId(), "REJECTED", r.toString());
             currentState(c.intentId()).requireTransition(OrderState.REJECTED_BROKER);
-            db.sql("UPDATE tb_order SET state = 'REJECTED_BROKER', version = version + 1, updated_at = now() WHERE intent_id = ?")
-                    .param(c.intentId()).update();
-            db.sql("""
-                    UPDATE tb_risk_reservation SET released = TRUE, reserved_cash = 0, reserved_risk = 0, reserved_qty = 0,
-                           updated_at = now() WHERE intent_id = ?""").param(c.intentId()).update();
-            db.sql("UPDATE tb_outbox SET status = 'DONE', updated_at = now() WHERE intent_id = ?").param(c.intentId()).update();
+            db.setOrderState(c.intentId(), OrderState.REJECTED_BROKER.name(), null);
+            db.releaseReservation(c.intentId());
+            db.completeOutbox(c.intentId());
         });
     }
 
     private void markUnresolved(String accountId, Claimed c, String why) {
         tx.executeWithoutResult(s -> {
             accounts.lock(accountId);
-            db.sql("UPDATE tb_order_attempt SET status = 'UNRESOLVED', response = ?, finished_at = now() WHERE attempt_id = ?")
-                    .params(why, c.attemptId()).update();
+            db.finishAttempt(c.attemptId(), "UNRESOLVED", why);
             OrderState cur = currentState(c.intentId());
             if (cur == OrderState.DISPATCHING) {
-                db.sql("UPDATE tb_order SET state = 'UNRESOLVED', version = version + 1, updated_at = now() WHERE intent_id = ?")
-                        .param(c.intentId()).update();
+                db.setOrderState(c.intentId(), OrderState.UNRESOLVED.name(), null);
             }
-            db.sql("UPDATE tb_outbox SET status = 'DONE', updated_at = now() WHERE intent_id = ?").param(c.intentId()).update();
+            db.completeOutbox(c.intentId());
             accounts.haltEntries(accountId, "UNRESOLVED_ORDER", "gateway:" + instanceId);
         });
     }
 
     private OrderState currentState(UUID intentId) {
-        return OrderState.valueOf(db.sql("SELECT state FROM tb_order WHERE intent_id = ? FOR UPDATE").param(intentId)
-                .query(String.class).single());
+        return OrderState.valueOf(db.lockOrderState(intentId));
     }
 
 

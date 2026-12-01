@@ -1,12 +1,12 @@
 package com.trading.executiongateway;
 
 import com.trading.execution.AccountService;
+import com.trading.execution.persistence.ExecutionMapper;
 import com.trading.risk.CostModel;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.math.BigDecimal;
@@ -27,7 +27,7 @@ public class PaperExecutionConfig {
     }
 
     @Bean
-    public ExecutionGateway executionGateway(JdbcClient db, TransactionTemplate tx, AccountService accounts, PaperBroker broker) {
+    public ExecutionGateway executionGateway(ExecutionMapper db, TransactionTemplate tx, AccountService accounts, PaperBroker broker) {
         return new ExecutionGateway(db, tx, accounts, broker, "paper-gw-" + UUID.randomUUID().toString().substring(0, 8),
                 Duration.ofMinutes(5));
     }

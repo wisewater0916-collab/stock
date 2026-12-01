@@ -14,7 +14,7 @@ import com.trading.strategy.ExitDecision;
 import com.trading.strategy.HeldPosition;
 import com.trading.strategy.TradingStrategy;
 import com.trading.marketdata.TradingCalendar;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import com.trading.execution.persistence.ExecutionMapper;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -47,14 +47,14 @@ public class PlanService {
 
     public record ReserveResult(List<UUID> intents, List<String> skipped) {}
 
-    private final JdbcClient db;
+    private final ExecutionMapper db;
     private final AccountService accounts;
     private final PortfolioQuery portfolio;
     private final TradingCalendar calendar;
     private final TradingClock clock;
     private final ObjectMapper json;
 
-    public PlanService(JdbcClient db, AccountService accounts, PortfolioQuery portfolio, TradingCalendar calendar,
+    public PlanService(ExecutionMapper db, AccountService accounts, PortfolioQuery portfolio, TradingCalendar calendar,
                        TradingClock clock, ObjectMapper json) {
         this.db = db;
         this.accounts = accounts;
@@ -114,11 +114,9 @@ public class PlanService {
             occupied.add(c.symbol());
         }
 
-        int revision = db.sql("SELECT COALESCE(MAX(revision), 0) + 1 FROM tb_order_plan_revision WHERE account_id = ? AND target_session = ?")
-                .params(accountId, targetSession).query(Integer.class).single();
+        int revision = db.nextPlanRevision(accountId, targetSession);
         // 새 revision이 생기면 이전 revision의 승인 가능성은 사라진다
-        db.sql("UPDATE tb_order_plan_revision SET status = 'INVALIDATED' WHERE account_id = ? AND target_session = ? AND status IN ('READY', 'APPROVED')")
-                .params(accountId, targetSession).update();
+        db.invalidateOpenPlans(accountId, targetSession);
         UUID planId = UUID.randomUUID();
         Instant expires = calendar.sessionOpen(targetSession).minus(Duration.ofMinutes(30));
         Map<String, Object> content = new LinkedHashMap<>();
@@ -132,19 +130,11 @@ public class PlanService {
         content.put("items", items);
         String canonical = write(content);
         String hash = Hashing.sha256(canonical);
-        db.sql("""
-                INSERT INTO tb_order_plan_revision (plan_id, account_id, target_session, revision, strategy_version,
-                       policy_version, decision_as_of, content_hash, content, status, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', ?)""")
-                .params(planId, accountId, targetSession, revision, strategy.version(), risk.policy().version(),
-                        ts(view.asOf()), hash, canonical, ts(expires)).update();
+        db.insertPlan(planId, accountId, targetSession, revision, strategy.version(), risk.policy().version(),
+                ts(view.asOf()), hash, canonical, ts(expires));
         for (PlanItem it : items) {
-            db.sql("""
-                    INSERT INTO tb_order_plan_item (plan_id, item_no, symbol, side, intent_role, quantity, limit_price,
-                           stop_price, reserved_cash, reserved_risk, evidence)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)""")
-                    .params(planId, it.itemNo(), it.symbol(), it.side(), it.intentRole(), it.quantity(), it.limitPrice(),
-                            it.stopPrice(), it.reservedCash(), it.reservedRisk(), write(it.evidence())).update();
+            db.insertPlanItem(planId, it.itemNo(), it.symbol(), it.side(), it.intentRole(), it.quantity(), it.limitPrice(),
+                    it.stopPrice(), it.reservedCash(), it.reservedRisk(), write(it.evidence()));
         }
         return new Plan(planId, accountId, targetSession, revision, strategy.version(), risk.policy().version(),
                 view.asOf(), hash, items, expires);
@@ -160,24 +150,22 @@ public class PlanService {
     /** 사용자 승인. 화면에 보인 해시와 저장된 해시가 같아야 하고, READY·미만료 revision만 승인할 수 있다. */
     @Transactional
     public void approve(UUID planId, String shownHash, String approver) {
-        Map<String, Object> p = db.sql("SELECT status, content_hash, expires_at FROM tb_order_plan_revision WHERE plan_id = ? FOR UPDATE")
-                .param(planId).query().singleRow();
+        Map<String, Object> p = db.lockPlan(planId);
+        if (p == null) throw new IllegalArgumentException("unknown plan " + planId);
         if (!"READY".equals(p.get("status"))) throw new IllegalStateException("plan is " + p.get("status"));
         if (!p.get("content_hash").toString().equals(shownHash)) throw new IllegalStateException("plan hash mismatch");
         Instant expires = ((java.sql.Timestamp) p.get("expires_at")).toInstant();
         if (!clock.now().isBefore(expires)) {
-            db.sql("UPDATE tb_order_plan_revision SET status = 'EXPIRED' WHERE plan_id = ?").param(planId).update();
+            db.setPlanStatus(planId, "EXPIRED");
             throw new IllegalStateException("plan expired");
         }
-        db.sql("INSERT INTO tb_approval (approval_id, plan_id, approved_hash, approver) VALUES (?, ?, ?, ?)")
-                .params(UUID.randomUUID(), planId, shownHash, approver).update();
-        db.sql("UPDATE tb_order_plan_revision SET status = 'APPROVED' WHERE plan_id = ?").param(planId).update();
+        db.insertApproval(UUID.randomUUID(), planId, shownHash, approver);
+        db.setPlanStatus(planId, "APPROVED");
     }
 
     @Transactional
     public void reject(UUID planId, String actor) {
-        int n = db.sql("UPDATE tb_order_plan_revision SET status = 'REJECTED' WHERE plan_id = ? AND status = 'READY'")
-                .param(planId).update();
+        int n = db.rejectReadyPlan(planId);
         if (n == 0) throw new IllegalStateException("plan not READY");
     }
 
@@ -187,11 +175,8 @@ public class PlanService {
      */
     @Transactional
     public ReserveResult reserve(UUID planId, MarketView view, RiskEngine risk) {
-        Map<String, Object> p = db.sql("""
-                SELECT p.account_id, p.target_session, p.status, p.content_hash, p.content, p.expires_at,
-                       a.approved_hash
-                  FROM tb_order_plan_revision p JOIN tb_approval a ON a.plan_id = p.plan_id
-                 WHERE p.plan_id = ? FOR UPDATE OF p""").param(planId).query().singleRow();
+        Map<String, Object> p = db.lockApprovedPlan(planId);
+        if (p == null) throw new IllegalStateException("plan not approved: " + planId);
         String accountId = (String) p.get("account_id");
         AccountService.Account acct = accounts.lock(accountId);
         if (!"APPROVED".equals(p.get("status"))) throw new IllegalStateException("plan is " + p.get("status"));
@@ -200,19 +185,17 @@ public class PlanService {
             throw new IllegalStateException("approval hash does not match plan content");
         }
         if (!clock.now().isBefore(((java.sql.Timestamp) p.get("expires_at")).toInstant())) {
-            db.sql("UPDATE tb_order_plan_revision SET status = 'EXPIRED' WHERE plan_id = ?").param(planId).update();
+            db.setPlanStatus(planId, "EXPIRED");
             throw new IllegalStateException("plan expired");
         }
         LocalDate session = ((java.sql.Date) p.get("target_session")).toLocalDate();
         if (acct.controlState() != AccountService.ControlState.APP_CONTROL) {
             throw new IllegalStateException("account is " + acct.controlState());
         }
-        List<PlanItem> items = db.sql("""
-                SELECT item_no, symbol, side, intent_role, quantity, limit_price, stop_price, reserved_cash, reserved_risk
-                  FROM tb_order_plan_item WHERE plan_id = ? ORDER BY item_no""").param(planId)
-                .query((rs, i) -> new PlanItem(rs.getInt(1), rs.getString(2), rs.getString(3), rs.getString(4), rs.getLong(5),
-                        rs.getBigDecimal(6), rs.getBigDecimal(7), rs.getBigDecimal(8), rs.getBigDecimal(9), Map.of()))
-                .list();
+        List<PlanItem> items = db.planItems(planId).stream()
+                .map(r -> new PlanItem(r.itemNo(), r.symbol(), r.side(), r.intentRole(), r.quantity(), r.limitPrice(),
+                        r.stopPrice(), r.reservedCash(), r.reservedRisk(), Map.<String, String>of()))
+                .toList();
         List<UUID> intents = new ArrayList<>();
         List<String> skipped = new ArrayList<>();
         Map<String, Long> held = new LinkedHashMap<>();
@@ -247,19 +230,13 @@ public class PlanService {
                         BigDecimal.ZERO, BigDecimal.ZERO, it.quantity()));
             }
         }
-        db.sql("UPDATE tb_order_plan_revision SET status = 'RESERVED' WHERE plan_id = ?").param(planId).update();
+        db.setPlanStatus(planId, "RESERVED");
         return new ReserveResult(intents, skipped);
     }
 
     /** 미종료 매도 intent가 잡고 있는 수량 (이중 매도 방지, 9.4). */
     public long reservedSellQty(String accountId, String symbol) {
-        return db.sql("""
-                SELECT COALESCE(SUM(o.requested_qty - o.cumulative_filled), 0) FROM tb_order o
-                  JOIN tb_order_intent i ON i.intent_id = o.intent_id
-                 WHERE i.account_id = ? AND i.symbol = ? AND i.side = 'SELL'
-                   AND o.state IN ('DISPATCH_READY', 'DISPATCHING', 'UNRESOLVED', 'MANUAL_REVIEW', 'ACKNOWLEDGED',
-                                   'PARTIALLY_FILLED', 'CANCEL_PENDING')""")
-                .params(accountId, symbol).query(Long.class).single();
+        return db.openSellQuantity(accountId, symbol);
     }
 
     UUID createIntent(String accountId, Object sourceId, PlanItem it, LocalDate session, String orderType,
@@ -267,30 +244,17 @@ public class PlanService {
                       long qty) {
         UUID intentId = UUID.randomUUID();
         String clientOrderId = accountId + "-" + intentId; // 시도 번호를 넣지 않는다 (10.1)
-        int n = db.sql("""
-                INSERT INTO tb_order_intent (intent_id, account_id, source_type, source_id, intent_role, generation, symbol,
-                       side, order_type, quantity, limit_price, stop_price, protective_stop, target_session, client_order_id)
-                VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING""")
-                .params(intentId, accountId, "PLAN_ITEM", sourceId + "#" + it.itemNo(), it.intentRole(), it.symbol(),
-                        it.side(), orderType, qty, limit, stop, protectiveStop, session, clientOrderId).update();
+        int n = db.insertIntent(intentId, accountId, "PLAN_ITEM", sourceId + "#" + it.itemNo(), it.intentRole(), it.symbol(),
+                it.side(), orderType, qty, limit, stop, protectiveStop, session, clientOrderId);
         if (n == 0) throw new IllegalStateException("duplicate intent for " + sourceId + "#" + it.itemNo());
-        db.sql("""
-                INSERT INTO tb_risk_reservation (intent_id, account_id, reserved_cash, reserved_risk, reserved_qty,
-                       initial_cash, initial_risk, symbol, target_session)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""")
-                .params(intentId, accountId, resCash, resRisk, qty, resCash, resRisk, it.symbol(), session).update();
-        db.sql("INSERT INTO tb_order (intent_id, account_id, state, requested_qty) VALUES (?, ?, ?, ?)")
-                .params(intentId, accountId, OrderState.INTENT_COMMITTED.requireTransition(OrderState.DISPATCH_READY).name(), qty)
-                .update();
-        db.sql("INSERT INTO tb_outbox (intent_id, command, status) VALUES (?, 'SUBMIT', 'PENDING')").param(intentId).update();
+        db.insertReservation(intentId, accountId, resCash, resRisk, qty, it.symbol(), session);
+        db.insertOrder(intentId, accountId, OrderState.INTENT_COMMITTED.requireTransition(OrderState.DISPATCH_READY).name(), qty);
+        db.insertOutbox(intentId);
         return intentId;
     }
 
     private void riskCheck(UUID planId, int itemNo, boolean passed, List<String> reasons, Map<String, String> inputs, RiskEngine risk) {
-        db.sql("""
-                INSERT INTO tb_risk_check (plan_id, item_no, passed, reasons, inputs, policy_version)
-                VALUES (?, ?, ?, ?::jsonb, ?::jsonb, ?)""")
-                .params(planId, itemNo, passed, write(reasons), write(inputs), risk.policy().version()).update();
+        db.insertRiskCheck(planId, itemNo, passed, write(reasons), write(inputs), risk.policy().version());
     }
 
     private String write(Object o) {

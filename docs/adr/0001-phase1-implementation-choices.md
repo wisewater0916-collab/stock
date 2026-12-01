@@ -30,7 +30,7 @@
 
 | # | 항목 | 결정 | 이유 / 후속 |
 |---|---|---|---|
-| 19 | DB 접근 (집행) | Spring `JdbcClient` | 계좌 잠금·상태 전이를 한 트랜잭션에서 SQL 그대로 보이게 하려고. 조회·적재는 MyBatis 유지 |
+| 19 | DB 접근 (집행) | MyBatis 애너테이션 매퍼 `ExecutionMapper` (#2와 통일). 세션 캐시는 `local-cache-scope: statement` | 행 잠금(FOR UPDATE) 뒤 재조회가 캐시된 이전 결과를 받지 않게. `JdbcTemplate`/`JdbcClient` 사용은 ArchUnit으로 금지 |
 | 20 | PaperBroker | 프로세스 메모리 모의 브로커, client_order_id 멱등, 장애 주입(응답 유실·연결 거부·중복 전달) | 재시작 시 브로커 상태가 사라지므로 장기 PAPER 운영 전 영속화 또는 증권사 모의계좌로 교체 |
 | 21 | 전략 청산 주문 | 다음 세션 시가 MARKET 매도 (E1 근사) | 청산 계층(D025) 확정 전 임시. 보호 stop 갱신(9.8)은 후속 |
 | 22 | 계획 내용 저장 | canonical JSON을 TEXT로 저장 | JSONB는 키 순서를 바꿔 해시 재계산이 깨진다 |

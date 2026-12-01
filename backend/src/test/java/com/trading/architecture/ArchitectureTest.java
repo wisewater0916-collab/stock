@@ -51,4 +51,11 @@ class ArchitectureTest {
                 .should().dependOnClassesThat().areAssignableTo(com.trading.executiongateway.PaperBroker.class)
                 .check(CLASSES);
     }
+
+    /** ADR 0001 #2: DB 접근은 MyBatis 매퍼로 통일한다 (SQL은 매퍼에만 있다). */
+    @Test
+    void databaseAccessGoesThroughMyBatisMappers() {
+        noClasses().should().dependOnClassesThat().resideInAnyPackage("org.springframework.jdbc.core..")
+                .check(CLASSES);
+    }
 }

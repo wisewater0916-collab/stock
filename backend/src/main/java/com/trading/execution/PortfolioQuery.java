@@ -3,7 +3,7 @@ package com.trading.execution;
 import com.trading.marketdata.MarketView;
 import com.trading.risk.PortfolioSnapshot;
 import com.trading.risk.RiskEngine;
-import org.springframework.jdbc.core.simple.JdbcClient;
+import com.trading.execution.persistence.ExecutionMapper;
 import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
@@ -21,23 +21,18 @@ public class PortfolioQuery {
 
     public record Position(String symbol, long quantity, BigDecimal avgCost, BigDecimal stopPrice, LocalDate openedSession) {}
 
-    private final JdbcClient db;
+    private final ExecutionMapper db;
 
-    public PortfolioQuery(JdbcClient db) {
+    public PortfolioQuery(ExecutionMapper db) {
         this.db = db;
     }
 
     public BigDecimal cash(String accountId) {
-        return db.sql("SELECT COALESCE(SUM(amount), 0) FROM tb_cash_ledger WHERE account_id = ?")
-                .param(accountId).query(BigDecimal.class).single();
+        return db.cash(accountId);
     }
 
     public List<Position> positions(String accountId) {
-        return db.sql("SELECT symbol, quantity, avg_cost, stop_price, opened_session FROM tb_position WHERE account_id = ? AND quantity > 0 ORDER BY symbol")
-                .param(accountId)
-                .query((rs, i) -> new Position(rs.getString(1), rs.getLong(2), rs.getBigDecimal(3), rs.getBigDecimal(4),
-                        rs.getObject(5, LocalDate.class)))
-                .list();
+        return db.openPositions(accountId);
     }
 
     public PortfolioSnapshot snapshot(String accountId, LocalDate targetSession, MarketView view, RiskEngine risk,
@@ -52,19 +47,15 @@ public class PortfolioQuery {
             if (p.stopPrice() != null) openRisk = openRisk.add(risk.positionRisk(p.quantity(), mark, p.stopPrice()));
             occupied.add(p.symbol());
         }
-        record Res(String symbol, BigDecimal cash, BigDecimal risk, LocalDate session) {}
-        List<Res> res = db.sql("SELECT symbol, reserved_cash, reserved_risk, target_session FROM tb_risk_reservation WHERE account_id = ? AND NOT released")
-                .param(accountId).query((rs, i) -> new Res(rs.getString(1), rs.getBigDecimal(2), rs.getBigDecimal(3),
-                        rs.getObject(4, LocalDate.class))).list();
+        List<ExecutionMapper.ReservationRow> res = db.activeReservations(accountId);
         BigDecimal reservedCash = BigDecimal.ZERO, dailyNewRisk = BigDecimal.ZERO;
-        for (Res r : res) {
-            reservedCash = reservedCash.add(r.cash());
-            openRisk = openRisk.add(r.risk());
-            if (r.cash().signum() > 0) occupied.add(r.symbol());
-            if (r.session().equals(targetSession)) dailyNewRisk = dailyNewRisk.add(r.risk());
+        for (ExecutionMapper.ReservationRow r : res) {
+            reservedCash = reservedCash.add(r.reservedCash());
+            openRisk = openRisk.add(r.reservedRisk());
+            if (r.reservedCash().signum() > 0) occupied.add(r.symbol());
+            if (r.targetSession().equals(targetSession)) dailyNewRisk = dailyNewRisk.add(r.reservedRisk());
         }
-        int orders = db.sql("SELECT COUNT(*) FROM tb_order_intent WHERE account_id = ? AND target_session = ?")
-                .params(accountId, targetSession).query(Integer.class).single();
+        int orders = db.intentCount(accountId, targetSession);
         BigDecimal equity = cash.add(holdings);
         return new PortfolioSnapshot(equity, cash.subtract(reservedCash), holdings.add(reservedCash), openRisk,
                 occupied.size(), dailyNewRisk, orders, Set.copyOf(occupied), BigDecimal.ONE, entryBlockReason);

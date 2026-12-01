@@ -21,6 +21,8 @@ mybatis:
   type-handlers-package: com.trading.common.mybatis
   configuration:
     map-underscore-to-camel-case: true
+    # 행 잠금·재조회가 섞인 트랜잭션에서 세션 캐시가 이전 결과를 돌려주지 않게 한다
+    local-cache-scope: statement
 
 server:
   # 인증(비밀번호+TOTP) 구현 전까지 기본은 로컬 바인딩. Docker에서는 127.0.0.1로만 포트를 공개한다.

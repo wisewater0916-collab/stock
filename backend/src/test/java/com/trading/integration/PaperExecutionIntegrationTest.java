@@ -28,6 +28,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import com.trading.execution.persistence.ExecutionMapper;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -76,7 +77,8 @@ class PaperExecutionIntegrationTest {
     @Autowired PlanService plans;
     @Autowired InboxService inbox;
     @Autowired ReconciliationService recon;
-    @Autowired JdbcClient db;
+    @Autowired JdbcClient db; // 시험 검증용 직접 조회
+    @Autowired ExecutionMapper mapper;
     @Autowired TransactionTemplate tx;
 
     static final LocalDate D0 = LocalDate.of(2024, 6, 3), D1 = LocalDate.of(2024, 6, 4), D2 = LocalDate.of(2024, 6, 5);
@@ -95,7 +97,7 @@ class PaperExecutionIntegrationTest {
     }
 
     ExecutionGateway newGateway(String id) {
-        return new ExecutionGateway(db, tx, accounts, broker, id + "-" + account, Duration.ofMinutes(5));
+        return new ExecutionGateway(mapper, tx, accounts, broker, id + "-" + account, Duration.ofMinutes(5));
     }
 
     /** D0 마감 후 AAA 매수 후보, 보유 중이면 다음 판단 때 청산하는 스텁 전략. */
