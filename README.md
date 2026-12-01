@@ -35,8 +35,12 @@ backend/src/main/java/com/trading/
 ├── strategy/     TradingStrategy, EntryFilter, str001/
 ├── risk/         RiskPolicy, RiskEngine, LossGuard, CostModel
 ├── backtest/     BacktestEngine, PerformanceCalculator
-│   └── persistence/  BacktestService, 매퍼
+│   └── persistence/  BacktestService, 매퍼 인터페이스
+├── execution/    계좌·계획·승인·Inbox·대사 (persistence/ExecutionMapper)
+├── executiongateway/  단일 Execution Gateway, PaperBroker
 └── api/          REST (데이터 적재, manifest, 백테스트)
+
+backend/src/main/resources/mapper/   MyBatis SQL (XML). namespace = 매퍼 인터페이스, statement id = 메서드 이름
 ```
 
 ArchUnit 시험으로 경계를 강제한다: `strategy`/`risk`/`analysis`는 Spring·DB·웹에 의존하지 않고,
