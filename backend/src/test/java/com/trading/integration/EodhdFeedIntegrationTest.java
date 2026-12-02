@@ -60,7 +60,7 @@ class EodhdFeedIntegrationTest {
     @BeforeEach
     void setUp() {
         EodhdClient client = new EodhdClient("https://eodhd.test/api", "KEY", this::serve, new ObjectMapper());
-        EodhdProperties props = new EodhdProperties("KEY", null, provider, 2, new BigDecimal("0.9"), null, null);
+        EodhdProperties props = new EodhdProperties("KEY", null, provider, 2, new BigDecimal("0.9"), null, null, null);
         feed = new EodhdFeedService(client, importer, mapper, calendar, () -> Instant.parse("2024-06-14T00:00:00Z"), props);
         routes.put("/api/splits/" + sym + ".US", "[{\"date\":\"2024-06-10\",\"split\":\"10.000000/1.000000\"}]");
         routes.put("/api/div/" + sym + ".US", "[{\"date\":\"2024-06-11\",\"value\":0.01,\"unadjustedValue\":0.1,\"currency\":\"USD\"}]");

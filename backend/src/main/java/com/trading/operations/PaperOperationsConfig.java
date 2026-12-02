@@ -72,6 +72,11 @@ public class PaperOperationsConfig {
                     props.provider());
             return null;
         }
+        if (!feed.autoSyncEnabled()) {
+            log.warn("data feed '{}' is configured but automatic ingestion is OFF (EODHD_AUTO_SYNC=false); "
+                    + "manual sync/backfill APIs still work", feed.provider());
+            return null;
+        }
         log.info("automatic daily bar ingestion ON (provider {})", feed.provider());
         return feed;
     }

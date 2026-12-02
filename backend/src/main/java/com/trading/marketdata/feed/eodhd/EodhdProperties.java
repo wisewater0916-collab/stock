@@ -16,10 +16,12 @@ import java.time.LocalDate;
  * @param minCoverage        세션 일봉을 받은 종목 비율이 이보다 낮으면 아직 준비되지 않은 것으로 본다
  * @param backfillFrom       백필 기본 시작일
  * @param requestTimeout     HTTP 요청 제한 시간
+ * @param autoSync           PAPER 마감 작업에서 자동 수집할지. 무료 플랜(일괄 API 없음, 하루 20콜)으로 점검할 때는 끈다
  */
 @ConfigurationProperties(prefix = "trading.data.eodhd")
 public record EodhdProperties(String apiKey, String baseUrl, String provider, int revalidateSessions,
-                              BigDecimal minCoverage, LocalDate backfillFrom, Duration requestTimeout) {
+                              BigDecimal minCoverage, LocalDate backfillFrom, Duration requestTimeout,
+                              Boolean autoSync) {
     public EodhdProperties {
         if (baseUrl == null || baseUrl.isBlank()) baseUrl = "https://eodhd.com/api";
         if (provider == null || provider.isBlank()) provider = "eodhd";
@@ -27,6 +29,7 @@ public record EodhdProperties(String apiKey, String baseUrl, String provider, in
         if (minCoverage == null) minCoverage = new BigDecimal("0.90");
         if (backfillFrom == null) backfillFrom = LocalDate.of(2005, 1, 3);
         if (requestTimeout == null) requestTimeout = Duration.ofSeconds(60);
+        if (autoSync == null) autoSync = Boolean.TRUE;
     }
 
     public boolean enabled() {

@@ -64,6 +64,11 @@ public class EodhdFeedService implements SessionDataFeed {
         return props.provider();
     }
 
+    @Override
+    public boolean autoSyncEnabled() {
+        return props.autoSync();
+    }
+
     // ------------------------------------------------------------------ 운영
 
     @Override

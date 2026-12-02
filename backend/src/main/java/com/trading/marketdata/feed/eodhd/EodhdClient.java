@@ -88,7 +88,10 @@ public class EodhdClient {
                     int s = r.statusCode();
                     if (s == 200) return r.body();
                     if (s != 429 && s < 500) {
-                        throw new EodhdException("EODHD HTTP " + s + " for " + redact(uri), s);
+                        String hint = s == 401 || s == 403
+                                ? " (token wrong, or the request needs a paid plan: the free plan has no bulk API and only 1 year of history)"
+                                : "";
+                        throw new EodhdException("EODHD HTTP " + s + " for " + redact(uri) + hint, s);
                     }
                     last = new IOException("EODHD HTTP " + s + " for " + redact(uri));
                 } catch (IOException e) {

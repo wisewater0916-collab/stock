@@ -106,6 +106,27 @@ cat /opt/stock/.deployed-commit
 키가 있으면 PAPER 마감 작업(뉴욕 마감 + 2시간, 한국 시각 아침 7~8시)이 첫 단계로 그 세션 일봉·분할·배당을 받는다.
 아직 공개 전이면 `WAITING_DATA`로 5분마다 다시 시도한다.
 
+### 무료 플랜으로 먼저 점검하기 (선택)
+
+EODHD 무료 플랜은 **하루 20콜, 최근 1년, 일괄 API 없음**이다. 매일 자동 수집은 일괄 API를 쓰므로 무료 키로는 끄고,
+종목별 API로 몇 종목만 받아 연동을 확인한다. 종목 하나에 3콜(분할·배당·일봉)이므로 하루에 최대 6종목.
+
+1. 서버 `.env`에 `EODHD_API_KEY=<무료 토큰>`, `EODHD_AUTO_SYNC=false` 를 넣고 `docker compose up -d backend`.
+   로그에 `automatic ingestion is OFF (EODHD_AUTO_SYNC=false)` 가 보이면 된다.
+2. PC에서 SSH 터널을 연 상태로 (시작일은 1년 이내):
+   ```bash
+   source scripts/api.sh && API_BASE=http://localhost:8081 api_login
+   api -H 'Content-Type: application/json' -d '{"symbols":["SPY","AAPL"],"from":"2026-11-01"}' /api/data/feed/backfill
+   api /api/data/feed/backfill     # running=false, failed=0, barsInserted > 0 이면 성공
+   ```
+3. 값 확인: 서버에서
+   `docker compose exec db psql -U trading -c "SELECT symbol, trade_date, close_price, volume, availability_basis FROM tb_daily_bar_revision WHERE provider='eodhd' ORDER BY trade_date DESC LIMIT 10;"`
+   종가가 증권사 앱·차트의 **수정 전 종가**와 같으면 정상.
+4. 유료 플랜으로 올린 뒤: `.env`의 `EODHD_API_KEY`를 유료 토큰으로 바꾸고(같은 계정이면 토큰이 같을 수 있다) `EODHD_AUTO_SYNC=true`
+   (또는 줄 삭제) 후 `docker compose up -d backend`. 무료로 받은 데이터는 그대로 두면 된다: 같은 값은 새 revision을 만들지 않는다.
+
+`/api/data/feed/sync`(수동 재수집)는 일괄 API를 쓰므로 무료 키로는 HTTP 403이 난다.
+
 ### 과거 데이터 백필 (한 번)
 
 PC에서 SSH 터널을 연 상태로:

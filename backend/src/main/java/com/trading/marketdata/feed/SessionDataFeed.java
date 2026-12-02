@@ -13,6 +13,11 @@ public interface SessionDataFeed {
     /** 이 수집기가 쓰는 제공처 이름 (tb_daily_bar_revision.provider). */
     String provider();
 
+    /** PAPER 마감 작업에서 자동으로 부를지 (수동 수집·백필은 이 값과 상관없이 쓸 수 있다). */
+    default boolean autoSyncEnabled() {
+        return true;
+    }
+
     /**
      * @param session  수집할 세션 (뉴욕 거래일)
      * @param universe 유니버스 이름. 그 세션에 편입돼 있던 종목을 받는다
