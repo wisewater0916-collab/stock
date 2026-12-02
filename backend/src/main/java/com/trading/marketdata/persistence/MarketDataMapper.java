@@ -46,6 +46,13 @@ public interface MarketDataMapper {
     int maxCorporateActionRevision(@Param("provider") String provider, @Param("symbol") String symbol,
                                    @Param("exDate") LocalDate exDate, @Param("type") String type);
 
+    /** (종목, 기준일, 유형)의 최신 revision. 없으면 null. */
+    CorporateAction latestCorporateAction(@Param("provider") String provider, @Param("symbol") String symbol,
+                                          @Param("exDate") LocalDate exDate, @Param("type") String type);
+
+    /** 종목별 분할의 최신 revision 목록 (수집 시 분할 반영 거래량을 원 거래량으로 되돌리는 데 쓴다). */
+    List<CorporateAction> latestSplits(@Param("provider") String provider, @Param("symbols") List<String> symbols);
+
     List<CorporateAction> corporateActions(@Param("provider") String provider, @Param("symbols") List<String> symbols,
                                            @Param("cutoff") Instant cutoff);
 
@@ -53,6 +60,9 @@ public interface MarketDataMapper {
 
     List<UniverseMembership> memberships(@Param("universe") String universe, @Param("from") LocalDate from,
                                          @Param("to") LocalDate to, @Param("cutoff") Instant cutoff);
+
+    /** 유니버스에 한 번이라도 속했던 종목 (지금 알려진 기준). 수집 대상 결정용. */
+    List<String> universeSymbols(@Param("universe") String universe);
 
     void insertManifest(ManifestRow row);
 

@@ -184,6 +184,36 @@ class DailyOperationsIntegrationTest {
         return held();
     }
 
+    /** 자동 수집기: 마감 작업의 첫 단계. 데이터가 아직 없으면 실패로 세지 않고 기다렸다가, 들어오면 계획까지 간다. */
+    @Test
+    void postCloseIngestsSessionDataFirstAndWaitsUntilProviderPublishes() {
+        OpsProperties props = new OpsProperties(account, new BigDecimal("10000"), provider, universe, List.of("SPY"), 30, 60, false);
+        AtomicBoolean published = new AtomicBoolean(false);
+        List<java.util.Set<String>> requiredSeen = new java.util.ArrayList<>();
+        com.trading.marketdata.feed.SessionDataFeed feed = new com.trading.marketdata.feed.SessionDataFeed() {
+            public String provider() { return provider; }
+            public SyncResult syncSession(LocalDate session, String u, java.util.Collection<String> required) {
+                requiredSeen.add(new java.util.TreeSet<>(required));
+                if (!published.get()) throw new NotReadyException("not yet");
+                return new SyncResult(session, 2, 2, 0, 2, 0, 0, List.of(), 0, 0);
+            }
+        };
+        DailyOperationsService withFeed = new DailyOperationsService(props, NOW::get, calendar, jobs, accounts, portfolio,
+                plans, protection, nav, recon, manifests, gateway,
+                new PaperSessionRunner(broker, marketData, calendar, NOW::get, provider),
+                Duration.ofHours(2), "CONSTANT:1400", stub(), feed);
+        NOW.set(calendar.sessionClose(D0).plus(Duration.ofHours(3)));
+        withFeed.tick();
+        assertThat(job("POST_CLOSE:" + account + ":" + D0)).isEqualTo("WAITING_DATA");
+        assertThat(q.latestPlan(account, D1)).isNull();
+
+        published.set(true);
+        withFeed.tick();
+        assertThat(job("POST_CLOSE:" + account + ":" + D0)).isEqualTo("SUCCEEDED");
+        assertThat(q.latestPlan(account, D1)).isNotNull();
+        assertThat(requiredSeen.get(requiredSeen.size() - 1)).containsExactly("SPY");
+    }
+
     @Test
     void dailyPipelineEntersThenRenewsProtectionEachSessionAndStopsOut() {
         long qty = enter();

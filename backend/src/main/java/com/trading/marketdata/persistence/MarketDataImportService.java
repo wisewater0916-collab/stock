@@ -23,7 +23,7 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * CSV 적재 (데이터 제공처는 Phase 0에서 확정하므로 제공처 중립 CSV로 시작한다).
+ * 시장 데이터 적재. CSV(수동)와 제공처 수집기(EODHD 등)가 같은 핵심 경로를 쓴다.
  * 원본을 해시와 함께 불변 저장하고, 값이 바뀐 행만 새 revision으로 추가한다 (설계서 5.1).
  */
 @Service
@@ -64,25 +64,61 @@ public class MarketDataImportService {
         return Optional.of(row.getPayloadId());
     }
 
+    /** 제공처 중립 일봉 레코드 (원가격). publishedAt은 제공처가 공개 시각을 줄 때만. */
+    public record BarRecord(String symbol, LocalDate date, BigDecimal open, BigDecimal high, BigDecimal low,
+                            BigDecimal close, long volume, Instant publishedAt) {}
+
+    /** 제공처 중립 기업행위 레코드. availableAt은 호출자가 정한다 (공개 시각, 배당락일 개장, 또는 최초 수신). */
+    public record ActionRecord(String symbol, LocalDate exDate, CorporateAction.Type type, BigDecimal value,
+                               Instant availableAt) {}
+
     /** CSV: symbol,date,open,high,low,close,volume[,published_at(ISO-8601)] */
     @Transactional
     public ImportResult importDailyBars(String provider, String requestRef, byte[] csv, Mode mode) {
-        Optional<Long> payload = storePayload(provider, requestRef, "text/csv;daily-bars", csv);
+        List<String[]> rows = parse(csv, 7);
+        List<BarRecord> records = new ArrayList<>(rows.size());
+        List<String> parseErrors = new ArrayList<>();
+        for (String[] r : rows) {
+            try {
+                Instant published = r.length > 7 && !r[7].isBlank() ? Instant.parse(r[7].trim()) : null;
+                records.add(new BarRecord(r[0].trim().toUpperCase(), LocalDate.parse(r[1].trim()), dec(r[2]), dec(r[3]),
+                        dec(r[4]), dec(r[5]), Long.parseLong(r[6].trim()), published));
+            } catch (RuntimeException e) {
+                parseErrors.add(r[0].trim().toUpperCase() + "|" + String.join(",", r) + "|"
+                        + e.getClass().getSimpleName() + ": " + e.getMessage());
+            }
+        }
+        return importBarRecords(provider, requestRef, "text/csv;daily-bars", csv, records, mode, parseErrors);
+    }
+
+    /**
+     * 일봉 적재 핵심. 원본(body)을 해시로 불변 저장하고, 값이 바뀐 행만 새 revision으로 추가한다.
+     * 같은 원본을 다시 받으면 아무것도 하지 않는다.
+     */
+    @Transactional
+    public ImportResult importBarRecords(String provider, String requestRef, String contentType, byte[] body,
+                                         List<BarRecord> records, Mode mode) {
+        return importBarRecords(provider, requestRef, contentType, body, records, mode, List.of());
+    }
+
+    private ImportResult importBarRecords(String provider, String requestRef, String contentType, byte[] body,
+                                          List<BarRecord> records, Mode mode, List<String> parseErrors) {
+        Optional<Long> payload = storePayload(provider, requestRef, contentType, body);
         if (payload.isEmpty()) {
             return new ImportResult(null, true, 0, 0, 0, List.of(), List.of("identical payload already imported"));
         }
-        List<String[]> rows = parse(csv, 7);
-        List<String> rejected = new ArrayList<>(), warnings = new ArrayList<>();
+        List<String> rejected = new ArrayList<>(parseErrors), warnings = new ArrayList<>();
         int inserted = 0, unchanged = 0;
         BarValidator validator = new BarValidator(calendar);
         Map<String, DailyBar> previousBySymbol = new HashMap<>();
-        rows.sort(Comparator.<String[], String>comparing(r -> r[0]).thenComparing(r -> r[1]));
+        List<BarRecord> sorted = new ArrayList<>(records);
+        sorted.sort(Comparator.comparing(BarRecord::symbol).thenComparing(BarRecord::date));
         Instant now = clock.now();
-        for (String[] r : rows) {
-            String symbol = r[0].trim().toUpperCase();
+        for (BarRecord r : sorted) {
+            String symbol = r.symbol();
+            LocalDate date = r.date();
             try {
-                LocalDate date = LocalDate.parse(r[1].trim());
-                Instant published = r.length > 7 && !r[7].isBlank() ? Instant.parse(r[7].trim()) : null;
+                Instant published = r.publishedAt();
                 Instant close = calendar.sessionClose(date);
                 String basis;
                 Instant available;
@@ -97,8 +133,8 @@ public class MarketDataImportService {
                     available = now;
                 }
                 if (available.isBefore(close)) available = close; // 장 마감 전에는 일봉이 존재할 수 없다
-                DailyBar candidate = new DailyBar(symbol, date, dec(r[2]), dec(r[3]), dec(r[4]), dec(r[5]),
-                        Long.parseLong(r[6].trim()), available, 1);
+                DailyBar candidate = new DailyBar(symbol, date, scale(r.open()), scale(r.high()), scale(r.low()),
+                        scale(r.close()), r.volume(), available, 1);
                 List<BarValidator.Violation> v = validator.validate(candidate,
                         Optional.ofNullable(previousBySymbol.get(symbol)));
                 boolean hard = v.stream().anyMatch(x -> x.issue() == BarValidator.Issue.NON_POSITIVE_PRICE
@@ -127,35 +163,72 @@ public class MarketDataImportService {
                 mapper.insertBarRevision(provider, toStore, published, basis, payload.get());
                 inserted++;
             } catch (RuntimeException e) {
-                rejected.add(symbol + "|" + String.join(",", r) + "|" + e.getClass().getSimpleName() + ": " + e.getMessage());
+                rejected.add(symbol + "|" + date + "|" + e.getClass().getSimpleName() + ": " + e.getMessage());
             }
         }
         mapper.audit("system", "IMPORT_DAILY_BARS", provider + ":" + requestRef,
                 "{\"payloadId\":" + payload.get() + ",\"inserted\":" + inserted + ",\"rejected\":" + rejected.size() + "}");
-        return new ImportResult(payload.get(), false, rows.size(), inserted, unchanged, rejected, warnings);
+        return new ImportResult(payload.get(), false, records.size() + parseErrors.size(), inserted, unchanged,
+                rejected, warnings);
     }
 
     /** CSV: symbol,ex_date,type(SPLIT|CASH_DIVIDEND),value,published_at(ISO-8601, 필수) */
     @Transactional
     public ImportResult importCorporateActions(String provider, String requestRef, byte[] csv) {
-        Optional<Long> payload = storePayload(provider, requestRef, "text/csv;corporate-actions", csv);
-        if (payload.isEmpty()) return new ImportResult(null, true, 0, 0, 0, List.of(), List.of());
         List<String[]> rows = parse(csv, 5);
-        List<String> rejected = new ArrayList<>();
-        int inserted = 0;
+        List<ActionRecord> records = new ArrayList<>(rows.size());
+        List<String> parseErrors = new ArrayList<>();
         for (String[] r : rows) {
             try {
-                String symbol = r[0].trim().toUpperCase();
-                LocalDate ex = LocalDate.parse(r[1].trim());
-                CorporateAction.Type type = CorporateAction.Type.valueOf(r[2].trim());
-                int rev = mapper.maxCorporateActionRevision(provider, symbol, ex, type.name()) + 1;
-                CorporateAction a = new CorporateAction(symbol, ex, type, dec(r[3]), Instant.parse(r[4].trim()), rev);
-                inserted += mapper.insertCorporateAction(provider, a, payload.get());
+                records.add(new ActionRecord(r[0].trim().toUpperCase(), LocalDate.parse(r[1].trim()),
+                        CorporateAction.Type.valueOf(r[2].trim()), dec(r[3]), Instant.parse(r[4].trim())));
             } catch (RuntimeException e) {
-                rejected.add(String.join(",", r) + "|" + e.getMessage());
+                parseErrors.add(String.join(",", r) + "|" + e.getMessage());
             }
         }
-        return new ImportResult(payload.get(), false, rows.size(), inserted, rows.size() - inserted - rejected.size(),
+        return importActionRecords(provider, requestRef, "text/csv;corporate-actions", csv, records, parseErrors);
+    }
+
+    /**
+     * 기업행위 적재 핵심. 같은 (종목, 기준일, 유형)의 최신 revision과 값이 같으면 건너뛰고,
+     * 값이 바뀌었을 때만 새 revision을 추가한다 (매일 같은 기업행위를 다시 받아도 revision이 늘지 않는다).
+     */
+    @Transactional
+    public ImportResult importActionRecords(String provider, String requestRef, String contentType, byte[] body,
+                                            List<ActionRecord> records) {
+        return importActionRecords(provider, requestRef, contentType, body, records, List.of());
+    }
+
+    private ImportResult importActionRecords(String provider, String requestRef, String contentType, byte[] body,
+                                             List<ActionRecord> records, List<String> parseErrors) {
+        Optional<Long> payload = storePayload(provider, requestRef, contentType, body);
+        if (payload.isEmpty()) return new ImportResult(null, true, 0, 0, 0, List.of(), List.of());
+        List<String> rejected = new ArrayList<>(parseErrors);
+        int inserted = 0, unchanged = 0;
+        for (ActionRecord r : records) {
+            try {
+                CorporateAction latest = mapper.latestCorporateAction(provider, r.symbol(), r.exDate(), r.type().name());
+                BigDecimal value = scale(r.value());
+                if (latest != null && latest.value().compareTo(value) == 0) {
+                    unchanged++;
+                    continue;
+                }
+                Instant available = r.availableAt();
+                if (latest != null && !latest.availableAt().isBefore(available)) {
+                    // 정정은 기존 revision보다 늦게 알려진 것이어야 한다
+                    Instant now = clock.now();
+                    available = now.isAfter(latest.availableAt()) ? now : latest.availableAt().plusSeconds(1);
+                }
+                int rev = latest == null ? 1 : latest.revision() + 1;
+                CorporateAction a = new CorporateAction(r.symbol(), r.exDate(), r.type(), value, available, rev);
+                inserted += mapper.insertCorporateAction(provider, a, payload.get());
+            } catch (RuntimeException e) {
+                rejected.add(r + "|" + e.getMessage());
+            }
+        }
+        mapper.audit("system", "IMPORT_CORPORATE_ACTIONS", provider + ":" + requestRef,
+                "{\"payloadId\":" + payload.get() + ",\"inserted\":" + inserted + ",\"rejected\":" + rejected.size() + "}");
+        return new ImportResult(payload.get(), false, records.size() + parseErrors.size(), inserted, unchanged,
                 rejected, List.of());
     }
 
@@ -187,7 +260,11 @@ public class MarketDataImportService {
     }
 
     private static BigDecimal dec(String s) {
-        return new BigDecimal(s.trim()).setScale(6, java.math.RoundingMode.HALF_UP);
+        return scale(new BigDecimal(s.trim()));
+    }
+
+    private static BigDecimal scale(BigDecimal v) {
+        return v.setScale(6, java.math.RoundingMode.HALF_UP);
     }
 
     /** 헤더 1줄을 건너뛰는 단순 CSV (따옴표 없는 숫자·티커 데이터 전제). */

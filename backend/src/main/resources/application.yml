@@ -72,10 +72,18 @@ trading:
     usd-krw-constant: ${FX_USD_KRW:1400}
   data:
     assumed-availability-lag: PT2H
+    # D009 EODHD. 키는 서버 .env 에만 둔다. 비어 있으면 자동 수집기를 만들지 않는다
+    eodhd:
+      api-key: ${EODHD_API_KEY:}
+      # 무료 플랜으로 점검할 때는 false (무료는 일괄 API가 없어 자동 수집이 실패한다)
+      auto-sync: ${EODHD_AUTO_SYNC:true}
+      revalidate-sessions: 5
+      min-coverage: 0.90
+      backfill-from: 2005-01-03
   ops:
     account-id: ${PAPER_ACCOUNT_ID:PAPER-1}
     initial-cash-usd: ${PAPER_INITIAL_CASH_USD:7142.857143}
-    provider: ${DATA_PROVIDER:csv}
+    provider: ${DATA_PROVIDER:eodhd}
     universe: ${UNIVERSE:SP500}
     extra-symbols: [SPY]
     lookback-days: 420

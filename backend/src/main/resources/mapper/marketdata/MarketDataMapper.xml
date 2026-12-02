@@ -96,6 +96,21 @@
          WHERE provider = #{provider} AND symbol = #{symbol} AND ex_date = #{exDate} AND action_type = #{type}
     </select>
 
+    <select id="latestCorporateAction" resultMap="corporateActionMap">
+        SELECT symbol, ex_date, action_type, action_value, available_at, revision
+          FROM tb_corporate_action_revision
+         WHERE provider = #{provider} AND symbol = #{symbol} AND ex_date = #{exDate} AND action_type = #{type}
+         ORDER BY revision DESC LIMIT 1
+    </select>
+
+    <select id="latestSplits" resultMap="corporateActionMap">
+        SELECT DISTINCT ON (symbol, ex_date) symbol, ex_date, action_type, action_value, available_at, revision
+          FROM tb_corporate_action_revision
+         WHERE provider = #{provider} AND action_type = 'SPLIT'
+           AND symbol IN <foreach item="s" collection="symbols" open="(" separator="," close=")">#{s}</foreach>
+         ORDER BY symbol, ex_date, revision DESC
+    </select>
+
     <select id="corporateActions" resultMap="corporateActionMap">
         SELECT symbol, ex_date, action_type, action_value, available_at, revision
           FROM tb_corporate_action_revision
@@ -115,6 +130,10 @@
          WHERE universe = #{universe} AND available_at &lt;= #{cutoff}
            AND added_on &lt;= #{to} AND (removed_on IS NULL OR removed_on &gt; #{from})
          ORDER BY symbol, added_on
+    </select>
+
+    <select id="universeSymbols" resultType="string">
+        SELECT DISTINCT symbol FROM tb_universe_membership WHERE universe = #{universe} ORDER BY symbol
     </select>
 
     <insert id="insertManifest">

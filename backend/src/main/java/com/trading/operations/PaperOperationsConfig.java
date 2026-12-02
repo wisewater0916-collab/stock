@@ -10,6 +10,7 @@ import com.trading.execution.ReconciliationService;
 import com.trading.executiongateway.ExecutionGateway;
 import com.trading.executiongateway.PaperSessionRunner;
 import com.trading.marketdata.TradingCalendar;
+import com.trading.marketdata.feed.SessionDataFeed;
 import com.trading.marketdata.persistence.ManifestService;
 import com.trading.strategy.str001.Str001Parameters;
 import com.trading.strategy.str001.Str001TrendPullback;
@@ -55,11 +56,29 @@ public class PaperOperationsConfig {
                                                          ReconciliationService recon, ManifestService manifests,
                                                          ExecutionGateway gateway,
                                                          ObjectProvider<PaperSessionRunner> paperSession,
+                                                         ObjectProvider<SessionDataFeed> dataFeed,
                                                          @Value("${trading.data.assumed-availability-lag:PT2H}") Duration lag,
                                                          @Value("${trading.fx.usd-krw-constant:1400}") BigDecimal fx) {
         return new DailyOperationsService(props, clock, calendar, jobs, accounts, portfolio, plans, protection, nav, recon,
                 manifests, gateway, paperSession.getIfAvailable(), lag, "CONSTANT:" + fx.toPlainString(),
-                new Str001TrendPullback(Str001Parameters.defaults()));
+                new Str001TrendPullback(Str001Parameters.defaults()), feedFor(props, dataFeed.getIfAvailable()));
+    }
+
+    /** 수집기가 있어도 운영 제공처(DATA_PROVIDER)와 이름이 다르면 쓰지 않는다 (다른 제공처 데이터를 섞지 않는다). */
+    private static SessionDataFeed feedFor(OpsProperties props, SessionDataFeed feed) {
+        if (feed == null) return null;
+        if (!feed.provider().equals(props.provider())) {
+            log.warn("data feed '{}' is configured but DATA_PROVIDER is '{}': automatic ingestion is OFF", feed.provider(),
+                    props.provider());
+            return null;
+        }
+        if (!feed.autoSyncEnabled()) {
+            log.warn("data feed '{}' is configured but automatic ingestion is OFF (EODHD_AUTO_SYNC=false); "
+                    + "manual sync/backfill APIs still work", feed.provider());
+            return null;
+        }
+        log.info("automatic daily bar ingestion ON (provider {})", feed.provider());
+        return feed;
     }
 
     @EventListener(ApplicationReadyEvent.class)
